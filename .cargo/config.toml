@@ -1,0 +1,33 @@
+# Rust 主体的编译配置。汇编与最终链接（PE/EFI）由 Makefile 驱动，
+# Cargo 只负责产出 staticlib。
+#
+# 关键点：
+#   relocation-model=pic  镜像以 0 为基址链接、运行时自重定位，必须是 PIC；
+#                         数据段中的指针会生成 .rela.dyn 的 R_*_RELATIVE，
+#                         由 start.S 处理。
+#   panic=abort           不需要 unwind 表，也不引入 eh_personality。
+#   no-redzone            x86_64 上固件中断可能压栈到 rsp 之下，必须关闭红区。
+#   code-model=medium     riscv64 用 medany，镜像可能被加载到任意物理地址。
+
+[build]
+target-dir = "build/cargo"
+
+[target.x86_64-unknown-none]
+rustflags = [
+    "-C", "relocation-model=pic",
+    "-C", "panic=abort",
+    "-C", "codegen-units=1",
+    "-C", "no-redzone=yes",
+    "-C", "force-frame-pointers=yes",
+    "-C", "embed-bitcode=no",
+]
+
+[target.riscv64imac-unknown-none-elf]
+rustflags = [
+    "-C", "relocation-model=pic",
+    "-C", "panic=abort",
+    "-C", "codegen-units=1",
+    "-C", "code-model=medium",
+    "-C", "force-frame-pointers=yes",
+    "-C", "embed-bitcode=no",
+]

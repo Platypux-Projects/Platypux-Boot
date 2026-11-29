@@ -1,0 +1,41 @@
+# =====================================
+# Platypux Bootloader
+# =====================================
+
+# 编译输出目录
+build-x86/
+build-rv/
+build/
+
+# Cargo 产物
+target/
+**/*.rs.bk
+Cargo.lock
+
+# 编译中间文件
+*.o
+*.a
+*.elf
+*.efi
+*.bin
+*.map
+*.lst
+*.dis
+
+# 编辑器、系统垃圾
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# QEMU 测试镜像、ovmf 固件
+*.img
+*.iso
+*.fd
+
+# 临时调试日志
+*.log
+

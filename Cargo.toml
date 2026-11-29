@@ -1,0 +1,25 @@
+[package]
+name = "platypux-boot"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Platypux-Boot-RS — UEFI 引导器（Rust 主体 + 汇编桩）"
+
+# Rust 主体编译成 staticlib：bootloader-x86_64.a / bootloader-riscv64.a
+[lib]
+name = "bootloader"
+crate-type = ["staticlib"]
+path = "src/lib.rs"
+
+[profile.release]
+opt-level = 2
+panic = "abort"
+codegen-units = 1
+lto = false
+debug = 1
+overflow-checks = false
+debug-assertions = false
+strip = false
+
+# 没有任何外部依赖：整个引导器只用 core。
+[dependencies]
