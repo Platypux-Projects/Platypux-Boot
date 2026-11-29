@@ -110,9 +110,10 @@ src/proto/linux.rs    Linux bzImage（x86_64）/ Image + FDT（riscv64）
 
 ## 与内核对接
 
-内核只需要 `pb.h`（ABI 契约）。Rust 侧把它翻译进 `src/pb.rs`，C 侧仍用
-`../Bootloader/include/pb.h`；`Kernel/Makefile` 的 `PB_INCLUDE` 会在本目录
-没有 `include/pb.h` 时自动回退到 C 版目录。
+内核只需要 `pb.h`（ABI 契约）。本目录的 `include/pb.h` 与 `include/pb.rs`
+是同一份定义的两个语言版本，`src/pb.rs` 直接 `include!` 后者，只有一处来源。
+`Kernel/Makefile` 的 `PB_INCLUDE` 在本目录有 `include/pb.h` 时优先用它，
+否则回退到 `../Bootloader/include`。
 
 ## 实现要点
 
@@ -125,3 +126,9 @@ src/proto/linux.rs    Linux bzImage（x86_64）/ Image + FDT（riscv64）
   会把它回收掉，重定位目录就指到真实 `.rodata` 上，固件直接报 `Load Error`。
 - **`.data.rel.ro*` 放进可写 `.data`**：自举重定位要就地改写其中的指针。
 - **严格 W^X**：内核映射的只读段不带写权限，代码段不带写权限。
+
+## 许可证
+
+本项目以 Apache License 2.0 发布，全文见 `LICENSE`，
+各源文件头的 `SPDX-License-Identifier: Apache-2.0` 是对应的简写形式。
+Cargo 的 `license` 字段已设为 `Apache-2.0`。

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 PlatypuxOS contributors
 use crate::efi::{memory, RESET_COLD};
 use crate::elf::Image;
 use crate::gop;

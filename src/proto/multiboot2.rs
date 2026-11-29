@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 PlatypuxOS contributors
 #[cfg(target_arch = "x86_64")]
 mod imp {
     use crate::config::{Entry, PB_MAX_MODULES};

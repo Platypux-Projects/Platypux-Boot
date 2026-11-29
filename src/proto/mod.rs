@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 PlatypuxOS contributors
 pub mod linux;
 pub mod multiboot2;
 pub mod native;

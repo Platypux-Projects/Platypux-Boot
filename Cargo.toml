@@ -3,7 +3,8 @@ name = "platypux-boot"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "Platypux-Boot-RS — UEFI 引导器（Rust 主体 + 汇编桩）"
+license = "Apache-2.0"
+description = "Platypux-Boot"
 
 # Rust 主体编译成 staticlib：bootloader-x86_64.a / bootloader-riscv64.a
 [lib]

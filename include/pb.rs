@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 PlatypuxOS contributors
 use core::ffi::c_void;
 
 #[cfg(target_arch = "x86_64")]

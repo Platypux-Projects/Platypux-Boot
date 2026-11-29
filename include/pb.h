@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Copyright 2026 PlatypuxOS contributors */
 #ifndef PLATYPUX_PB_H
 #define PLATYPUX_PB_H
 

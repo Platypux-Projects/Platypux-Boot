@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Copyright 2026 PlatypuxOS contributors */
     .section .text, "ax", @progbits
 
     .globl arch_x86_64_jump

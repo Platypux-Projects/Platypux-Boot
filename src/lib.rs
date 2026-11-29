@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 PlatypuxOS contributors
 #![no_std]
 #![allow(clippy::missing_safety_doc)]
 

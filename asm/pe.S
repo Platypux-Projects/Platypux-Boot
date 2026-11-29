@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Copyright 2026 PlatypuxOS contributors */
 #if defined(__x86_64__)
 #define PE_MACHINE 0x8664
 #elif defined(__riscv)

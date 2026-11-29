@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 PlatypuxOS contributors
 use crate::memory;
 
 pub const PB_ELF_MAX_SEGS: usize = 16;

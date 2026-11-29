@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 PlatypuxOS contributors
 #[allow(unused_assignments)]
 
 #[cfg(target_arch = "x86_64")]

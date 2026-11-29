@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 PlatypuxOS contributors
 use super::{alloc_stack, build_memmap, fill_fb, load_blob, pb_strdup};
 use crate::arch;
 use crate::config::{Entry, PB_KASLR_OFF, PB_KASLR_ON};

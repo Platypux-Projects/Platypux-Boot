@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 PlatypuxOS contributors
 CC      := clang
 LD      := ld.lld
 OBJCOPY ?= llvm-objcopy

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 PlatypuxOS contributors
 use core::cell::UnsafeCell;
 
 pub struct SyncCell<T: ?Sized>(UnsafeCell<T>);

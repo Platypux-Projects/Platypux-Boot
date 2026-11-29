@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 PlatypuxOS contributors
 use crate::config::{protocol_name, Config, Entry};
 use crate::efi::console::{self, putc};
 use crate::efi::*;
