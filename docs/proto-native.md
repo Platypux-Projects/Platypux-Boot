@@ -32,9 +32,11 @@ pub fn boot(entry: &Entry) -> !
 
 第五步，填 response。`hhdm.offset = PB_HHDM_BASE`；`kernel.kernel_phys = img.phys_base`、`kernel_entry = img.entry`；`hartid = arch::boot_hartid()`；`efi.system_table = st()`；cmdline 非空就 `pb_strdup`；initrd 非零才填 `phys/size`；有模块才填表和数量；GOP 有效时 `fill_fb`；RSDP、SMBIOS 从固件表取。只有 riscv64 会处理 fdt 列表：`fdt_count > 0` 时分配 `u64` 数组，逐个 `load_blob` 并把物理地址填进去。
 
-第六步，`build_memmap()` 把 UEFI 内存图转成 `PbMemmapEntry` 数组，成功返回 `(entries, count)`，失败 fatal；随后写 `entry_size`。
+第六步，`select_bits` 选分页位宽（x86_64 看 CR4.LA57，riscv64 还要结合镜像地址），然后做 KASLR：算出平移量、应用 RELATIVE 重定位、填 `kaslr` 响应。
 
-第七步，`select_bits` 选分页位宽（x86_64 看 CR4.LA57，riscv64 还要结合镜像地址），然后做 KASLR。
+第七步，建页表（x86_64 得 CR3，riscv64 得根表再拼 `satp`）。请求了 AP_START 的话，`smp_prepare` 紧接着在这张表上分配每核栈、留出跳板页并映射进去。
+
+第八步，`build_memmap()` 取内存图快照，转成 `PbMemmapEntry` 数组并写 `entry_size`。这一步必须排在页表和 AP 相关分配之后：那些页都是 `EfiLoaderData`，早一步取快照的话它们在里面还是 Conventional，内核会把正在用的页当空闲内存发出去。之后 `ExitBootServices`、`smp_start`（拉起 AP 并回填 `ap_start`），最后跳进内核。
 
 ## pb_strdup 与栈分配
 
@@ -83,6 +85,8 @@ pub fn build_memmap() -> Option<(*mut PbMemmapEntry, u64)>
 ```
 
 取一份内存图，按描述符数分配池数组，逐条转换：常规内存→usable(1)，Loader code/data→bootloader(6)，BootServices code/data→usable(1)，ACPI reclaim→3，ACPI NVS→4，Unusable→bad(5)，其余→reserved(2)。`length` 是 `pages*4096`。转完释放内存图缓冲区。
+
+它按的是调用那一刻的内存图，所以调用点就是“哪些页算加载器的”这条分界线：页表、AP 栈、跳板页这些在它之后分配的，在内核眼里仍然是 Conventional。`boot` 里它排在 `build_page_tables` 和 `smp_prepare` 后面、`ExitBootServices` 前面，中间只夹着一次重取内存图的 `ExitBootServices` 重试。
 
 ```rust
 pub fn fill_fb(fb: &mut PbFramebuffer)

@@ -1,9 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 PlatypuxOS contributors
-#[cfg(target_arch = "x86_64")]
-pub mod x86_64;
 #[cfg(target_arch = "riscv64")]
 pub mod riscv64;
+#[cfg(target_arch = "riscv64")]
+pub mod riscv64_smp;
+#[cfg(target_arch = "x86_64")]
+pub mod x86_64;
+#[cfg(target_arch = "x86_64")]
+pub mod x86_64_smp;
+
+#[derive(Clone, Copy, Default)]
+pub struct SmpStarted {
+    pub cpus: u64,
+    pub started: u64,
+    pub failed: u64,
+}
 
 #[cfg(target_arch = "x86_64")]
 pub const NAME: &str = "x86_64";
@@ -69,6 +80,24 @@ pub fn reboot() -> ! {
     #[cfg(target_arch = "riscv64")]
     {
         riscv64::reboot()
+    }
+}
+
+pub fn smp_prepare(page_table: u64, bits: u8, entry: u64, arg: u64, stack_size: u64) {
+    #[cfg(target_arch = "x86_64")]
+    x86_64_smp::prepare(page_table, bits, entry, arg, stack_size);
+    #[cfg(target_arch = "riscv64")]
+    riscv64_smp::prepare(page_table, bits, entry, arg, stack_size);
+}
+
+pub fn smp_start() -> SmpStarted {
+    #[cfg(target_arch = "x86_64")]
+    {
+        x86_64_smp::start()
+    }
+    #[cfg(target_arch = "riscv64")]
+    {
+        riscv64_smp::start()
     }
 }
 

@@ -23,7 +23,25 @@ fn request_entry_valid(img: &Image, entry: u64) -> bool {
     false
 }
 
-fn process_requests(img: &mut Image, resp: &mut NativeResponses) -> bool {
+struct ApRequest {
+    present: bool,
+    entry: u64,
+    arg: u64,
+    stack_size: u64,
+}
+
+impl ApRequest {
+    const fn none() -> Self {
+        Self {
+            present: false,
+            entry: 0,
+            arg: 0,
+            stack_size: 0,
+        }
+    }
+}
+
+fn process_requests(img: &mut Image, resp: &mut NativeResponses, ap: &mut ApRequest) -> bool {
     for i in 0..img.count {
         let seg = *img.seg(i);
         let begin = (seg.paddr + 7) & !7u64;
@@ -56,9 +74,8 @@ fn process_requests(img: &mut Image, resp: &mut NativeResponses) -> bool {
             }
 
             let req = p as *mut PbRequest;
-            let (magic, kind, size, revision) = unsafe {
-                ((*req).magic, (*req).kind, (*req).size, (*req).revision)
-            };
+            let (magic, kind, size, revision) =
+                unsafe { ((*req).magic, (*req).kind, (*req).size, (*req).revision) };
 
             if magic != PB_REQUEST_MAGIC
                 || size < size_of::<PbRequest>() as u32
@@ -86,6 +103,28 @@ fn process_requests(img: &mut Image, resp: &mut NativeResponses) -> bool {
                 PB_REQUEST_KERNEL => core::ptr::addr_of_mut!(resp.kernel).cast(),
                 PB_REQUEST_EFI => core::ptr::addr_of_mut!(resp.efi).cast(),
                 PB_REQUEST_KASLR_INFO => core::ptr::addr_of_mut!(resp.kaslr).cast(),
+                PB_REQUEST_AP_START => {
+                    if (size as usize) < size_of::<PbApStartRequest>() {
+                        return false;
+                    }
+                    let rq = unsafe { &*(p as *const PbApStartRequest) };
+                    if !ap.present {
+                        ap.present = true;
+                        ap.entry = rq.entry;
+                        ap.arg = rq.arg;
+                        ap.stack_size = rq.stack_size;
+                        kprint!(
+                            "Native: AP start requested, entry {:#x}, stack {}\n",
+                            rq.entry,
+                            rq.stack_size
+                        );
+                    }
+                    unsafe {
+                        (*req).response = core::ptr::addr_of_mut!(resp.ap_start).cast();
+                    }
+                    p += size as u64;
+                    continue;
+                }
                 PB_REQUEST_ENTRY_POINT => {
                     if (size as usize) < size_of::<PbEntryPointRequest>() {
                         return false;
@@ -138,6 +177,20 @@ fn process_requests(img: &mut Image, resp: &mut NativeResponses) -> bool {
     false
 }
 
+/// 把内存图快照写进响应区。调用点必须放在所有页表、栈、跳板页都分配完之后：
+/// 快照是按 descriptor 的类型给内核看可用内存的，晚于快照分配的页在内核眼里
+/// 还是 Conventional，会被 buddy 当成空闲页发出去，而那时 AP 正在这些页上跑。
+fn fill_memmap(resp: &mut NativeResponses) {
+    match build_memmap() {
+        Some((entries, count)) => {
+            resp.memmap.entries = entries;
+            resp.memmap.count = count;
+        }
+        None => fatal!("cannot build memory map"),
+    }
+    resp.memmap.entry_size = size_of::<PbMemmapEntry>() as u64;
+}
+
 pub fn boot(entry: &Entry) -> ! {
     if entry.kernel.is_empty() {
         fatal!("native entry has no kernel path");
@@ -185,8 +238,8 @@ pub fn boot(entry: &Entry) -> ! {
         unsafe {
             core::ptr::write_bytes(modules as *mut u8, 0, nmod * size_of::<PbModule>());
         }
-        for i in 0..nmod {
-            let path = entry.modules[i].as_str();
+        for (i, module) in entry.modules.iter().take(nmod).enumerate() {
+            let path = module.as_str();
             kprint!("Loading module: {}\n", path);
             let Some((a, s)) = load_blob(path) else {
                 fatal!("cannot load module: {}", path);
@@ -240,8 +293,8 @@ pub fn boot(entry: &Entry) -> ! {
             fatal!("cannot allocate device tree list");
         };
         let dtbs = buf as *mut u64;
-        for i in 0..entry.fdt_count {
-            let path = entry.fdt[i].as_str();
+        for (i, fdt) in entry.fdt.iter().take(entry.fdt_count).enumerate() {
+            let path = fdt.as_str();
             kprint!("Loading device tree: {}\n", path);
             let Some((a, _)) = load_blob(path) else {
                 fatal!("cannot load device tree: {}", path);
@@ -253,15 +306,6 @@ pub fn boot(entry: &Entry) -> ! {
         resp.dtb.dtbs = dtbs;
         resp.dtb.count = entry.fdt_count as u64;
     }
-
-    match build_memmap() {
-        Some((entries, count)) => {
-            resp.memmap.entries = entries;
-            resp.memmap.count = count;
-        }
-        None => fatal!("cannot build memory map"),
-    }
-    resp.memmap.entry_size = size_of::<PbMemmapEntry>() as u64;
 
     kprint!("Exiting boot services...\n");
 
@@ -277,8 +321,8 @@ pub fn boot(entry: &Entry) -> ! {
     let mut bias = 0u64;
     let mut kaslr_applied = false;
 
-    let mut want_kaslr = entry.kaslr != PB_KASLR_OFF
-        && (entry.kaslr == PB_KASLR_ON || arch::rng_available());
+    let mut want_kaslr =
+        entry.kaslr != PB_KASLR_OFF && (entry.kaslr == PB_KASLR_ON || arch::rng_available());
     if want_kaslr && !arch::rng_available() {
         kprint!("KASLR: no hardware random source, disabled\n");
         want_kaslr = false;
@@ -316,28 +360,51 @@ pub fn boot(entry: &Entry) -> ! {
     resp.kaslr.range_end = range_end;
     resp.kaslr.enabled = kaslr_applied as u64;
 
-    if !process_requests(&mut img, resp) {
+    let mut ap = ApRequest::none();
+    if !process_requests(&mut img, resp, &mut ap) {
         fatal!("invalid native request area");
     }
+    let ap_wanted = ap.present && ap.entry != 0;
 
     #[cfg(target_arch = "x86_64")]
-    {
+    let page_table = {
         kprint!("Paging: {}-bit\n", bits);
-        let cr3 = arch::x86_64::build_page_tables(&img, bits);
-        memory::exit_boot_services();
-        unsafe { arch::x86_64::jump(img.entry, cr3, stack_top) }
-    }
+        arch::x86_64::build_page_tables(&img, bits)
+    };
 
     #[cfg(target_arch = "riscv64")]
-    {
+    let page_table = {
         let root = arch::riscv64::build_page_tables(&img, bits);
         let mode: u64 = match bits {
             39 => 8,
             48 => 9,
             _ => 10,
         };
-        let satp = (mode << 60) | (root >> 12);
-        memory::exit_boot_services();
-        unsafe { arch::riscv64::jump(img.entry, resp.hartid.hartid, stack_top, satp) }
+        (mode << 60) | (root >> 12)
+    };
+
+    if ap_wanted {
+        arch::smp_prepare(page_table, bits, ap.entry, ap.arg, ap.stack_size);
+    }
+
+    fill_memmap(resp);
+
+    memory::exit_boot_services();
+    if ap_wanted {
+        let r = arch::smp_start();
+        resp.ap_start.cpus = r.cpus;
+        resp.ap_start.started = r.started;
+        resp.ap_start.failed = r.failed;
+        resp.ap_start.bsp_index = 0;
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        arch::x86_64::jump(img.entry, page_table, stack_top)
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    unsafe {
+        arch::riscv64::jump(img.entry, resp.hartid.hartid, stack_top, page_table)
     }
 }

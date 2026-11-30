@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 PlatypuxOS contributors
 #[allow(unused_assignments)]
-
 #[cfg(target_arch = "x86_64")]
 mod imp {
     use crate::config::Entry;
@@ -71,8 +70,8 @@ mod imp {
     }
     unsafe fn rd64(p: *const u8) -> u64 {
         let mut b = [0u8; 8];
-        for i in 0..8 {
-            b[i] = *p.add(i);
+        for (i, byte) in b.iter_mut().enumerate() {
+            *byte = *p.add(i);
         }
         u64::from_le_bytes(b)
     }
@@ -180,13 +179,16 @@ mod imp {
             }
         }
 
-        let pages = ((size + 4095) / 4096).max(1);
+        let pages = size.div_ceil(4096).max(1);
         let Some(addr) = memory::alloc_pages_below(max, pages) else {
             fatal!("cannot allocate initrd below {:#x}", max);
         };
         if size != 0 {
-            let Some(got) = fs::load(entry.initrd.as_str(), addr as *mut u8, (pages * 4096) as usize)
-            else {
+            let Some(got) = fs::load(
+                entry.initrd.as_str(),
+                addr as *mut u8,
+                (pages * 4096) as usize,
+            ) else {
                 fatal!("cannot load initrd: {}", entry.initrd.as_str());
             };
             if got != size {
@@ -259,11 +261,7 @@ mod imp {
             if hdr_end <= BP_HDR {
                 fatal!("invalid setup header length");
             }
-            core::ptr::copy_nonoverlapping(
-                f.add(BP_HDR),
-                bp.add(BP_HDR),
-                hdr_end - BP_HDR,
-            );
+            core::ptr::copy_nonoverlapping(f.add(BP_HDR), bp.add(BP_HDR), hdr_end - BP_HDR);
 
             let data_size = (fsize - rm_size) as u32;
             let init_size = if version >= 0x20A {
@@ -292,7 +290,7 @@ mod imp {
             }
 
             let mut addr = (pref + align - 1) & !(align - 1);
-            let pages = (alloc_size + 4095) / 4096;
+            let pages = alloc_size.div_ceil(4096);
             loop {
                 if addr + alloc_size > 0x1_0000_0000 {
                     fatal!("kernel does not fit below 4GiB");
@@ -331,7 +329,7 @@ mod imp {
             if !entry.cmdline.is_empty() {
                 let text = entry.cmdline.as_str();
                 let len = text.len() + 1;
-                let cpages = ((len as u64) + 4095) / 4096;
+                let cpages = (len as u64).div_ceil(4096);
                 let Some(cl) = memory::alloc_pages_below(FOUR_GIB, cpages) else {
                     fatal!("cannot allocate kernel command line");
                 };
@@ -350,13 +348,16 @@ mod imp {
             }
 
             fill_efi_framebuffer(bp);
-            build_e820(bp);
 
             drop(blob);
 
             let Some(stack) = memory::alloc_pages_below(FOUR_GIB, 16) else {
                 fatal!("cannot allocate 32-bit stack below 4GiB");
             };
+
+            // e820 要等交接栈也分配完再写：这张表是内核判断"哪些页能拿"的依据，
+            // 早一步取快照，栈就会被标成 available，内核一初始化就能把它覆盖掉。
+            build_e820(bp);
 
             kprint!("Exiting boot services...\n");
             memory::exit_boot_services();
@@ -378,8 +379,9 @@ mod imp {
     use crate::efi::{fs, memory};
     use crate::gop;
     use crate::{fatal, kprint};
+    use core::ffi::CStr;
 
-    const RV_IMAGE_MAGIC: u64 = 0x5643_5349_52;
+    const RV_IMAGE_MAGIC: u64 = 0x0056_4353_4952;
 
     const FDT_MAGIC: u32 = 0xD00D_FEED;
     const FDT_BEGIN_NODE: u32 = 1;
@@ -399,8 +401,8 @@ mod imp {
     }
     unsafe fn le64(p: *const u8) -> u64 {
         let mut b = [0u8; 8];
-        for i in 0..8 {
-            b[i] = *p.add(i);
+        for (i, byte) in b.iter_mut().enumerate() {
+            *byte = *p.add(i);
         }
         u64::from_le_bytes(b)
     }
@@ -455,7 +457,11 @@ mod imp {
                 return;
             }
             unsafe {
-                core::ptr::copy_nonoverlapping(data, self.st.add(self.st_len as usize), len as usize);
+                core::ptr::copy_nonoverlapping(
+                    data,
+                    self.st.add(self.st_len as usize),
+                    len as usize,
+                );
             }
             self.st_len += len;
         }
@@ -468,33 +474,35 @@ mod imp {
             self.emit(buf.as_ptr(), 4);
         }
 
-        fn begin(&mut self, name: *const u8) {
+        fn begin(&mut self, name: &CStr) {
             self.tok(FDT_BEGIN_NODE);
-            let n = cstr_len(name) as u32 + 1;
-            self.emit(name, n);
+            let bytes = name.to_bytes_with_nul();
+            let n = bytes.len() as u32;
+            self.emit(bytes.as_ptr(), n);
             let pad = (4 - (n & 3)) & 3;
             let zeros = [0u8; 4];
             self.emit(zeros.as_ptr(), pad);
         }
 
-        fn store_string(&mut self, name: *const u8) -> u32 {
-            let n = cstr_len(name) as u32 + 1;
+        fn store_string(&mut self, name: &CStr) -> u32 {
+            let bytes = name.to_bytes_with_nul();
+            let n = bytes.len() as u32;
             if self.str_len + n > self.str_cap {
                 return u32::MAX;
             }
             let off = self.str_len;
             unsafe {
                 core::ptr::copy_nonoverlapping(
-                    name,
+                    bytes.as_ptr(),
                     self.strtab.add(self.str_len as usize),
-                    n as usize,
+                    bytes.len(),
                 );
             }
             self.str_len += n;
             off
         }
 
-        fn prop(&mut self, name: *const u8, data: *const u8, len: u32) {
+        fn prop(&mut self, name: &CStr, data: *const u8, len: u32) {
             let noff = self.store_string(name);
             if noff == u32::MAX {
                 return;
@@ -515,19 +523,22 @@ mod imp {
             self.emit(zeros.as_ptr(), (4 - (len & 3)) & 3);
         }
 
-        fn prop_str(&mut self, name: &str, value: &str) {
-            self.prop(name.as_ptr(), value.as_ptr(), value.len() as u32 + 1);
+        fn prop_str(&mut self, name: &CStr, value: &str) {
+            let mut buf = [0u8; 32];
+            let n = value.len().min(buf.len() - 1);
+            buf[..n].copy_from_slice(&value.as_bytes()[..n]);
+            self.prop(name, buf.as_ptr(), n as u32 + 1);
         }
 
-        fn prop_be32(&mut self, name: &str, v: u32) {
+        fn prop_be32(&mut self, name: &CStr, v: u32) {
             let mut buf = [0u8; 4];
             for (i, b) in v.to_be_bytes().iter().enumerate() {
                 buf[i] = *b;
             }
-            self.prop(name.as_ptr(), buf.as_ptr(), 4);
+            self.prop(name, buf.as_ptr(), 4);
         }
 
-        fn prop_be64x2(&mut self, name: &str, a: u64, b: u64) {
+        fn prop_be64x2(&mut self, name: &CStr, a: u64, b: u64) {
             let mut buf = [0u8; 16];
             for (i, x) in a.to_be_bytes().iter().enumerate() {
                 buf[i] = *x;
@@ -535,25 +546,25 @@ mod imp {
             for (i, x) in b.to_be_bytes().iter().enumerate() {
                 buf[8 + i] = *x;
             }
-            self.prop(name.as_ptr(), buf.as_ptr(), 16);
+            self.prop(name, buf.as_ptr(), 16);
         }
 
         fn chosen_props(&mut self) {
             if !self.cmdline.is_null() && unsafe { *self.cmdline } != 0 {
                 let len = cstr_len(self.cmdline) as u32 + 1;
-                self.prop(b"bootargs\0".as_ptr(), self.cmdline, len);
+                self.prop(c"bootargs", self.cmdline, len);
             }
             if self.have_initrd {
                 let mut v = [0u8; 8];
                 for (i, b) in self.initrd_start.to_be_bytes().iter().enumerate() {
                     v[i] = *b;
                 }
-                self.prop(b"linux,initrd-start\0".as_ptr(), v.as_ptr(), 8);
+                self.prop(c"linux,initrd-start", v.as_ptr(), 8);
                 let mut v = [0u8; 8];
                 for (i, b) in self.initrd_end.to_be_bytes().iter().enumerate() {
                     v[i] = *b;
                 }
-                self.prop(b"linux,initrd-end\0".as_ptr(), v.as_ptr(), 8);
+                self.prop(c"linux,initrd-end", v.as_ptr(), 8);
             }
 
             let Some(fb) = self.fb else {
@@ -563,21 +574,21 @@ mod imp {
             let mut name = [0u8; 40];
             let n = fmt_hex(&mut name, "framebuffer@", fb.address);
 
-            self.prop_be32("#address-cells", 2);
-            self.prop_be32("#size-cells", 2);
-            self.prop(b"ranges\0".as_ptr(), core::ptr::null(), 0);
+            self.prop_be32(c"#address-cells", 2);
+            self.prop_be32(c"#size-cells", 2);
+            self.prop(c"ranges", core::ptr::null(), 0);
 
             unsafe {
                 *name.get_unchecked_mut(n) = 0;
             }
-            self.begin(name.as_ptr());
-            self.prop_str("compatible", "simple-framebuffer");
-            self.prop_be64x2("reg", fb.address, fb.size);
-            self.prop_be32("width", fb.width);
-            self.prop_be32("height", fb.height);
-            self.prop_be32("stride", fb.pitch);
+            self.begin(unsafe { CStr::from_ptr(name.as_ptr().cast()) });
+            self.prop_str(c"compatible", "simple-framebuffer");
+            self.prop_be64x2(c"reg", fb.address, fb.size);
+            self.prop_be32(c"width", fb.width);
+            self.prop_be32(c"height", fb.height);
+            self.prop_be32(c"stride", fb.pitch);
             let format = fb_format(&fb);
-            self.prop_str("format", format);
+            self.prop_str(c"format", format);
             self.tok(FDT_END_NODE);
         }
     }
@@ -644,7 +655,7 @@ mod imp {
                         b.chosen_depth = b.depth;
                         b.seen_chosen = true;
                     }
-                    b.begin(name);
+                    b.begin(unsafe { CStr::from_ptr(name.cast()) });
                     pos += (n + 1 + 3) & !3u32;
                 }
                 FDT_PROP => {
@@ -669,7 +680,11 @@ mod imp {
                                     || cstr_eq(pn, "#size-cells")
                                     || cstr_eq(pn, "ranges"))));
                     if !skip {
-                        b.prop(pn, unsafe { st.add(pos as usize) }, len);
+                        b.prop(
+                            unsafe { CStr::from_ptr(pn.cast()) },
+                            unsafe { st.add(pos as usize) },
+                            len,
+                        );
                     }
                     pos += padded;
                 }
@@ -678,7 +693,7 @@ mod imp {
                         b.chosen_props();
                         b.chosen_depth = 0;
                     } else if b.depth == 1 && !b.seen_chosen {
-                        b.begin(b"chosen\0".as_ptr());
+                        b.begin(c"chosen");
                         b.chosen_props();
                         b.tok(FDT_END_NODE);
                         b.seen_chosen = true;
@@ -763,7 +778,12 @@ mod imp {
                 b.fb = Some(gfb);
             }
 
-            if !fdt_walk(&mut b, orig.add(off_struct), size_struct, orig.add(off_strings)) {
+            if !fdt_walk(
+                &mut b,
+                orig.add(off_struct),
+                size_struct,
+                orig.add(off_strings),
+            ) {
                 fatal!("cannot rebuild device tree");
             }
 
@@ -787,7 +807,7 @@ mod imp {
             let out_strings = (out_struct + b.st_len as usize + 7) & !7usize;
             let total = out_strings + b.str_len as usize;
 
-            let pages = (total as u64 + 4095) / 4096;
+            let pages = (total as u64).div_ceil(4096);
             let Some(out_addr) = memory::alloc_pages(pages) else {
                 fatal!("cannot allocate device tree blob");
             };
@@ -838,7 +858,7 @@ mod imp {
                 image_size = fsize;
             }
 
-            let pages = (image_size + 0x1F_FFFF + 4095) / 4096;
+            let pages = (image_size + 0x1F_FFFF).div_ceil(4096);
             let Some(base) = memory::alloc_pages(pages) else {
                 fatal!("cannot allocate memory for kernel");
             };
@@ -860,7 +880,7 @@ mod imp {
                 let Some(fbuf) = fs::load_alloc(path) else {
                     fatal!("cannot read device tree: {}", path);
                 };
-                let dpages = (fbuf.len + 4095) / 4096;
+                let dpages = fbuf.len.div_ceil(4096);
                 let Some(daddr) = memory::alloc_pages(dpages) else {
                     fatal!("cannot allocate device tree");
                 };
@@ -880,14 +900,16 @@ mod imp {
                     fatal!("cannot stat initrd: {}", entry.initrd.as_str());
                 };
                 initrd_size = size;
-                let ipages = ((size + 4095) / 4096).max(1);
+                let ipages = size.div_ceil(4096).max(1);
                 let Some(start) = memory::alloc_pages(ipages) else {
                     fatal!("cannot allocate initrd");
                 };
                 if size != 0 {
-                    let Some(got) =
-                        fs::load(entry.initrd.as_str(), start as *mut u8, (ipages * 4096) as usize)
-                    else {
+                    let Some(got) = fs::load(
+                        entry.initrd.as_str(),
+                        start as *mut u8,
+                        (ipages * 4096) as usize,
+                    ) else {
                         fatal!("cannot load initrd: {}", entry.initrd.as_str());
                     };
                     if got != size {

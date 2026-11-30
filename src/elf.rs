@@ -100,6 +100,12 @@ pub struct Image {
     pub segs: [Seg; PB_ELF_MAX_SEGS],
 }
 
+impl Default for Image {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Image {
     pub const fn new() -> Self {
         Self {
@@ -151,7 +157,11 @@ unsafe fn read_ehdr(data: &[u8]) -> Option<Ehdr> {
         return None;
     }
     let size = data.len() as u64;
-    if !range_ok(eh.e_phoff, eh.e_phnum as u64 * core::mem::size_of::<Phdr>() as u64, size) {
+    if !range_ok(
+        eh.e_phoff,
+        eh.e_phnum as u64 * core::mem::size_of::<Phdr>() as u64,
+        size,
+    ) {
         return None;
     }
     Some(eh)
@@ -184,10 +194,12 @@ pub fn load_low(data: &[u8]) -> Option<Image> {
                 return None;
             }
 
-            let paddr = if ph.p_paddr != 0 { ph.p_paddr } else { ph.p_vaddr };
-            if paddr.checked_add(ph.p_memsz).is_none() {
-                return None;
-            }
+            let paddr = if ph.p_paddr != 0 {
+                ph.p_paddr
+            } else {
+                ph.p_vaddr
+            };
+            paddr.checked_add(ph.p_memsz)?;
             let start = paddr & !0xFFF;
             let end = (paddr + ph.p_memsz + 0xFFF) & !0xFFF;
             alloc_start = alloc_start.min(start);
@@ -209,16 +221,18 @@ pub fn load_low(data: &[u8]) -> Option<Image> {
         img.count = count;
 
         let pages = (alloc_end - alloc_start) / 4096;
-        if memory::alloc_pages_at(alloc_start, pages).is_none() {
-            return None;
-        }
+        memory::alloc_pages_at(alloc_start, pages)?;
 
         for i in 0..eh.e_phnum as usize {
             let ph = phdr(data, &eh, i);
             if ph.p_type != PT_LOAD || ph.p_memsz == 0 {
                 continue;
             }
-            let paddr = if ph.p_paddr != 0 { ph.p_paddr } else { ph.p_vaddr };
+            let paddr = if ph.p_paddr != 0 {
+                ph.p_paddr
+            } else {
+                ph.p_vaddr
+            };
             core::ptr::copy_nonoverlapping(
                 data.as_ptr().add(ph.p_offset as usize),
                 paddr as *mut u8,
@@ -277,9 +291,7 @@ pub fn load_high(data: &[u8]) -> Option<Image> {
             if ph.p_vaddr >> 63 == 0 {
                 return None;
             }
-            if ph.p_vaddr.checked_add(ph.p_memsz).is_none() {
-                return None;
-            }
+            ph.p_vaddr.checked_add(ph.p_memsz)?;
 
             vmin = vmin.min(ph.p_vaddr);
             vmax = vmax.max(ph.p_vaddr + ph.p_memsz);
@@ -336,7 +348,7 @@ pub fn load_high(data: &[u8]) -> Option<Image> {
             }
         }
         if rela_size != 0 {
-            if rela_size % core::mem::size_of::<Rela>() as u64 != 0 {
+            if !rela_size.is_multiple_of(core::mem::size_of::<Rela>() as u64) {
                 return None;
             }
             if rela_vaddr < vmin || rela_vaddr > vmax || rela_size > vmax - rela_vaddr {
@@ -347,8 +359,8 @@ pub fn load_high(data: &[u8]) -> Option<Image> {
         let pages = (vmax - vmin) / 4096;
         let base = memory::alloc_pages(pages)?;
 
-        for i in 0..count {
-            img.segs[i].paddr = base + (img.segs[i].vaddr - vmin);
+        for seg in img.segs.iter_mut().take(count) {
+            seg.paddr = base + (seg.vaddr - vmin);
         }
 
         for i in 0..eh.e_phnum as usize {
@@ -415,9 +427,7 @@ pub fn relocate_pie(img: &mut Image, bias: u64) -> bool {
             if kind != RELOC_RELATIVE {
                 return false;
             }
-            if rela.r_offset < img.vmin
-                || rela.r_offset > img.vmax
-                || img.vmax - rela.r_offset < 8
+            if rela.r_offset < img.vmin || rela.r_offset > img.vmax || img.vmax - rela.r_offset < 8
             {
                 return false;
             }

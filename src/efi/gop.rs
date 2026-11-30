@@ -22,6 +22,12 @@ pub struct Fb {
     pub size: u64,
 }
 
+impl Default for Fb {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Fb {
     pub const fn new() -> Self {
         Self {

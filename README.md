@@ -48,6 +48,19 @@ Rust 目标为 `x86_64-unknown-none` 与 `riscv64imac-unknown-none-elf`。
 
 命令行可覆盖：`make CC=clang-19 LD=ld.lld OBJCOPY=llvm-objcopy`。
 
+`.cargo/config.toml` 里 `build.target` 默认指向 `x86_64-unknown-none`，
+所以 `cargo build` / `cargo clippy` 直接用宿主三元组也不会掉进
+“unwinding panics are not supported without std”。查 riscv64 侧代码要显式给目标：
+
+```sh
+cargo clippy
+cargo clippy --target riscv64imac-unknown-none-elf
+cargo fmt --check
+```
+
+`src/` 按 rustfmt 默认风格排版（没有 `rustfmt.toml`，宽度 100），提交前跑一次
+`cargo fmt` 即可；`asm/`、`include/`、`tests/` 下的汇编与 C 不归它管。
+
 ## 增量编译
 
 三层缓存，任一层没变化都不会往下走：
@@ -63,6 +76,20 @@ Rust 目标为 `x86_64-unknown-none` 与 `riscv64imac-unknown-none-elf`。
 所以无改动时 `make` 完全静默；只改 `asm/riscv64/start.S` 只会重编那一个 `.o`
 并重链 riscv64，x86_64 一个字节都不动。
 
+## AP 启动测试
+
+`tests/ap/` 是一个不依赖内核的最小载荷，用来验证 `PB_REQUEST_AP_START`：它在请求区放一条
+AP 启动请求，入口函数打印自己的 cpu 序号和 hartid，读完响应再打一行计数。
+
+```sh
+make -C tests/ap all     # 产出 build-x86/ap-test.elf 与 build-rv/ap-test.elf
+```
+
+把对应产物装进 FAT 镜像当 `/boot/platypux-kernel.elf`，连同 `tests/ap/boot.cfg` 一起，
+用 `-smp 4` 起 QEMU。判据是最后那行 `ap-test: cpus=3 started=3 failed=0 bsp=0`；
+几个 AP 打印的 `AP cpu=N ...` 会同时往一个串口写，互相插入属正常现象。
+完整流程见 `docs/ap-start.md`。
+
 ## 目录
 
 ```
@@ -70,7 +97,9 @@ asm/pe.S              手工构造的 PE32+ 头（两个架构共用，机器码
 asm/x86_64/start.S    x86_64 入口：取 ImageHandle/ST，处理 .rela.dyn 自重定位
 asm/x86_64/jump.S     arch_x86_64_jump / arch_enter_32bit（native 与 multiboot2 用）
 asm/x86_64/bios.S     legacy BIOS 跳板
+asm/x86_64/ap_trampoline.S  AP 跳板：0x8000 起，实模式 → 长模式，跳 entry
 asm/riscv64/start.S   riscv64 入口：同上，另含 zkr seed CSR 探测 trampoline
+asm/riscv64/ap_trampoline.S  AP 跳板：切 satp 后跳 entry
 link/x86_64.ld        地址 0 的 PIE 布局，_start == 0x1000
 link/riscv64.ld       同上（riscv64）
 link/bios-x86_64.ld   0x7C00 布局
@@ -82,10 +111,14 @@ include/pb.rs         同一份 ABI 的 Rust 表达，可被其他 crate include
 src/config.rs         boot.cfg 解析
 src/menu.rs           启动菜单 + 命令行编辑
 src/elf.rs            ELF 加载、高半区放置、PIE 重定位
+src/acpi.rs           ACPI 表查找与字节序读取（两个架构共用）
 src/arch/             页表构建（4/5 级、Sv39/48/57）、KASLR、跳转、halt/reboot
+src/arch/x86_64_smp.rs   MADT 枚举、INIT-SIPI-SIPI、0x8000 跳板
+src/arch/riscv64_smp.rs  RHCT 枚举、SBI HSM hart_start、物理跳板页
 src/proto/native.rs   原生协议：request/response patch、KASLR、页表、跳转
 src/proto/multiboot2.rs  multiboot2（仅 x86_64，32 位保护模式交接）
 src/proto/linux.rs    Linux bzImage（x86_64）/ Image + FDT（riscv64）
+tests/ap/             AP 启动测试载荷（freestanding C，两架构共用）
 ```
 
 ## 文档
@@ -97,6 +130,7 @@ src/proto/linux.rs    Linux bzImage（x86_64）/ Image + FDT（riscv64）
 | `docs/entry.md` | 入口路径、staticlib 带来的约束、全局固件对象、kprint!/fatal!、panic、初始化顺序 |
 | `docs/efi.md` | UEFI 类型与调用约定、控制台、内存映射与分配、文件协议、GOP、配置表 |
 | `docs/pb.md` | 原生引导协议的三段式请求区、各 request/response 字段、KASLR 信息、内核侧用法 |
+| `docs/ap-start.md` | AP 启动请求的两阶段分工、两架构跳板、寄存器与栈约定、计数与失败语义、限制 |
 | `docs/config.md` | boot.cfg 语法与字段、CString 定长规则、解析失败处理 |
 | `docs/menu.md` | 菜单交互、EditBuf 编辑键、超时与重绘 |
 | `docs/elf.md` | Elf 加载的三种方式、段权限、relocate_pie |

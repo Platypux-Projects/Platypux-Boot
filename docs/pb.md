@@ -52,6 +52,7 @@ struct pb_request {
 | KERNEL | 13 | `pb_request` | `pb_kernel_response` | 内核物理/入口 |
 | EFI | 14 | `pb_request` | `pb_efi_response` | 系统表 |
 | KASLR_INFO | 15 | `pb_request` | `pb_kaslr_info_response` | 重定位信息 |
+| AP_START | 16 | `pb_ap_start_request` | `pb_ap_start_response` | 启动 AP |
 
 类型 1 没有定义，加载器会当作未知类型跳过。加载器不会给缺失项写占位值：响应结构要么整块清零，要么字段被实际值覆盖，所以零就是没有；内核侧统一判空/判零，不要假设加载器一定填了值。
 
@@ -136,6 +137,26 @@ struct pb_kaslr_info_response {
 
 即使 `enabled == 0`，PIE 的 RELATIVE 重定位也一定已经应用（bias 为 0），所以内核不能假设“没开 KASLR 就等于没重定位”。
 
+### AP_START
+
+```c
+struct pb_ap_start_request {
+    struct pb_request request;
+    uint64_t entry, arg, stack_size, flags;
+};
+struct pb_ap_start_response {
+    uint64_t cpus, started, failed, bsp_index;
+};
+```
+
+`entry` 是 AP 要跳进去的函数地址，按内核页表解释，填高半虚拟地址即可，不需要额外映射。`arg` 原样传到 AP 的第二个参数。`stack_size` 是每核栈字节数，0 表示默认 16 KiB，非 0 会向上取整到页、上限 1 MiB；栈顶给的是物理地址，x86 上 16 字节对齐，和交给 BSP 的栈口径一致，细节见 [ap-start.md](ap-start.md)。`flags` 既不使用也不检查，必须填 0。整个请求 64 字节，`size` 要写 64，写小了加载器按格式非法拒绝启动。
+
+`entry == 0` 等同于没请求：加载器照样把 `response` 指过去（内容全零），但不启动任何 AP。重复的 AP_START 只有第一条生效，后面的只回填指针，不改变已有结果。
+
+`cpus` 是枚举到的 AP 数，已经去掉 BSP、按 ID 去重、上限 64。`started` 是真正切到内核页表并跳到 `entry` 的核数，判定点在跳板里那条 `jmp`/`jr` 之前，所以函数体自己崩了也照样算进去。`failed = cpus - started`。`bsp_index` 保留，当前恒 0。
+
+启动发生在 `ExitBootServices` 之后、BSP 跳进内核之前，此时内核页表已建好，AP 能直接访问内核地址空间。两架构的机制、寄存器约定和限制见 [ap-start.md](ap-start.md)。
+
 ## 旧加载器与兼容
 
 旧加载器不认识某个 `type` 时不会碰这个请求，`response` 保持内核写入的 NULL；内核必须对每个 response 判空，不能因为编译时放了请求就认为一定有值。请求的 `revision` 大于 0 时，当前加载器按 `size` 跳过，同样留下 NULL——这是给请求结构演进留的余地：加载器遇到不认识的版本会整条跳过，而不是按未知布局硬解，内核拿到 NULL 后自己降级。
@@ -146,7 +167,7 @@ struct pb_kaslr_info_response {
 
 `include/pb.h` 和 `include/pb.rs` 是同一份 ABI 的 C 与 Rust 表达：常量值、结构体字段顺序、指针宽度必须一一对应。`src/pb.rs` 只有一行 `include!`，把 `include/pb.rs` 原样编进 crate；Rust 侧改 ABI 只需要动 `include/pb.rs`，但 `pb.h` 必须同步改，两边不能各写一份。
 
-Rust 侧多了一个 `NativeResponses`，它把十三个响应结构按字段顺序打包，方便加载器一次性分配；它不在 `pb.h` 里，也不属于线上 ABI，内核看不到也不该依赖它的布局。`PB_HHDM_BASE` 在 `pb.rs` 里按 `target_arch` 分别定义，只覆盖 x86_64 和 riscv64。
+Rust 侧多了一个 `NativeResponses`，它把十四个响应结构按字段顺序打包，方便加载器一次性分配；它不在 `pb.h` 里，也不属于线上 ABI，内核看不到也不该依赖它的布局。`PB_HHDM_BASE` 在 `pb.rs` 里按 `target_arch` 分别定义，只覆盖 x86_64 和 riscv64。
 
 内核编译时 `Kernel/include/boot.h` 直接 `#include <pb.h>`，头文件搜索路径由 `Kernel/Makefile` 的 `PB_INCLUDE` 决定：默认 `BOOTLOADER=../Bootloader`，所以用的是 `../Bootloader/include/pb.h`；把 `BOOTLOADER` 指到 `../Bootloader-RS` 时则用 Rust 树里的 `include/pb.h`。这两个文件是副本关系，任何字段、常量、枚举的改动都必须同步，否则内核和加载器会在“看起来能编译”的情况下按不同布局解析。
 

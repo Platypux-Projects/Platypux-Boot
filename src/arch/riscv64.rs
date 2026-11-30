@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 PlatypuxOS contributors
+use crate::acpi::le32 as acpi_le32;
+use crate::acpi::{bytes_eq, find_table as acpi_find_table, le16 as acpi_le16};
 use crate::efi::{memory, tables};
 use crate::elf::Image;
 use crate::gop;
@@ -194,7 +196,13 @@ fn rv_build_identity(bits: u8) -> Option<u64> {
         }
         let mut a = 0u64;
         while a < max_end {
-            if !rv_map2m(root, top, PB_HHDM_BASE + a, a, RV_V | RV_R | RV_W | RV_A | RV_D) {
+            if !rv_map2m(
+                root,
+                top,
+                PB_HHDM_BASE + a,
+                a,
+                RV_V | RV_R | RV_W | RV_A | RV_D,
+            ) {
                 return None;
             }
             a += 0x20_0000;
@@ -318,6 +326,10 @@ pub fn build_page_tables(img: &Image, bits: u8) -> u64 {
     root_pa
 }
 
+pub fn map_identity_4k(root_pa: u64, bits: u8, va: u64, flags: u64) -> bool {
+    rv_map4k(root_pa as Table, bits as i32 - 9, va, va, flags)
+}
+
 pub unsafe fn jump(entry: u64, hartid: u64, stack: u64, satp: u64) -> ! {
     core::arch::asm!(
         "csrci sstatus, 2",
@@ -360,36 +372,6 @@ const RHCT_NODE_ISA_STRING: u16 = 0x0000;
 
 unsafe fn fdt_be32(p: *const u8) -> u32 {
     u32::from_be_bytes([*p, *p.add(1), *p.add(2), *p.add(3)])
-}
-
-unsafe fn acpi_le16(p: *const u8) -> u16 {
-    u16::from_le_bytes([*p, *p.add(1)])
-}
-
-unsafe fn acpi_le32(p: *const u8) -> u32 {
-    u32::from_le_bytes([*p, *p.add(1), *p.add(2), *p.add(3)])
-}
-
-unsafe fn acpi_le64(p: *const u8) -> u64 {
-    u64::from_le_bytes([
-        *p,
-        *p.add(1),
-        *p.add(2),
-        *p.add(3),
-        *p.add(4),
-        *p.add(5),
-        *p.add(6),
-        *p.add(7),
-    ])
-}
-
-unsafe fn bytes_eq(a: *const u8, b: &[u8]) -> bool {
-    for (i, v) in b.iter().enumerate() {
-        if *a.add(i) != *v {
-            return false;
-        }
-    }
-    true
 }
 
 unsafe fn isa_string_has_ext(isa: *const u8, len: u32, ext: &str) -> bool {
@@ -448,10 +430,8 @@ unsafe fn fdt_isa_has_zkr(fdt: u64) -> bool {
                     break;
                 }
                 let pn = strtab.add(noff);
-                if bytes_eq(pn, b"riscv,isa\0") {
-                    if isa_string_has_ext(st.add(pos), len, "zkr") {
-                        return true;
-                    }
+                if bytes_eq(pn, b"riscv,isa\0") && isa_string_has_ext(st.add(pos), len, "zkr") {
+                    return true;
                 }
                 pos += padded;
             }
@@ -460,55 +440,6 @@ unsafe fn fdt_isa_has_zkr(fdt: u64) -> bool {
         }
     }
     false
-}
-
-unsafe fn acpi_find_table(rsdp_pa: u64, sig: &[u8; 4]) -> u64 {
-    if rsdp_pa == 0 {
-        return 0;
-    }
-    let rsdp = rsdp_pa as *const u8;
-    if !bytes_eq(rsdp, b"RSD PTR ") {
-        return 0;
-    }
-
-    let rev = *rsdp.add(15);
-    let mut sdt_pa = 0u64;
-    let mut use_xsdt = false;
-    if rev >= 2 {
-        sdt_pa = acpi_le64(rsdp.add(24));
-        use_xsdt = true;
-    }
-    if sdt_pa == 0 {
-        sdt_pa = acpi_le32(rsdp.add(16)) as u64;
-        use_xsdt = false;
-    }
-    if sdt_pa == 0 {
-        return 0;
-    }
-
-    let sdt = sdt_pa as *const u8;
-    let sdt_len = acpi_le32(sdt.add(4));
-    if sdt_len < 36 {
-        return 0;
-    }
-
-    let entry_size = if use_xsdt { 8 } else { 4 };
-    let n = (sdt_len - 36) / entry_size;
-    for i in 0..n {
-        let off = 36 + (i * entry_size) as usize;
-        let tbl_pa = if use_xsdt {
-            acpi_le64(sdt.add(off))
-        } else {
-            acpi_le32(sdt.add(off)) as u64
-        };
-        if tbl_pa == 0 {
-            continue;
-        }
-        if bytes_eq(tbl_pa as *const u8, sig) {
-            return tbl_pa;
-        }
-    }
-    0
 }
 
 unsafe fn rhct_isa_has_zkr(rsdp_pa: u64) -> i32 {

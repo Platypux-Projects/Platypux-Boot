@@ -27,6 +27,7 @@ pub const PB_REQUEST_BOOT_HARTID: u32 = 12;
 pub const PB_REQUEST_KERNEL: u32 = 13;
 pub const PB_REQUEST_EFI: u32 = 14;
 pub const PB_REQUEST_KASLR_INFO: u32 = 15;
+pub const PB_REQUEST_AP_START: u32 = 16;
 
 pub const PB_FLAG_MEMMAP: u64 = 1 << 0;
 pub const PB_FLAG_FRAMEBUFFER: u64 = 1 << 1;
@@ -198,6 +199,25 @@ pub struct PbKaslrInfoResponse {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PbApStartRequest {
+    pub request: PbRequest,
+    pub entry: u64,
+    pub arg: u64,
+    pub stack_size: u64,
+    pub flags: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct PbApStartResponse {
+    pub cpus: u64,
+    pub started: u64,
+    pub failed: u64,
+    pub bsp_index: u64,
+}
+
+#[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct NativeResponses {
     pub memmap: PbMemmapResponse,
@@ -213,4 +233,5 @@ pub struct NativeResponses {
     pub kernel: PbKernelResponse,
     pub efi: PbEfiResponse,
     pub kaslr: PbKaslrInfoResponse,
+    pub ap_start: PbApStartResponse,
 }

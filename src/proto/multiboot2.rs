@@ -142,8 +142,8 @@ mod imp {
     }
     unsafe fn rd64(p: *const u8) -> u64 {
         let mut b = [0u8; 8];
-        for i in 0..8 {
-            b[i] = *p.add(i);
+        for (i, byte) in b.iter_mut().enumerate() {
+            *byte = *p.add(i);
         }
         u64::from_le_bytes(b)
     }
@@ -316,9 +316,7 @@ mod imp {
         }
 
         let pages = (max_pa - min_pa) / 4096;
-        if memory::alloc_pages_at(min_pa, pages).is_none() {
-            return None;
-        }
+        memory::alloc_pages_at(min_pa, pages)?;
 
         for i in 0..hdr.phnum as usize {
             let ph = read_phdr(data, &hdr, i);
@@ -464,11 +462,11 @@ mod imp {
             m.count += 1;
         };
 
-        for i in 0..entry.module_count {
-            if m.count >= PB_MAX_MODULES + 1 {
+        for path in entry.modules.iter().take(entry.module_count) {
+            if m.count > PB_MAX_MODULES {
                 break;
             }
-            load_one(entry.modules[i].as_str(), &mut m);
+            load_one(path.as_str(), &mut m);
         }
         if !entry.initrd.is_empty() && m.count < PB_MAX_MODULES + 1 {
             load_one(entry.initrd.as_str(), &mut m);
@@ -492,7 +490,7 @@ mod imp {
 
     fn load_blob_below(path: &str) -> Option<(u64, u64)> {
         let size = fs::size(path)?;
-        let pages = ((size + 4095) / 4096).max(1);
+        let pages = size.div_ceil(4096).max(1);
         let addr = memory::alloc_pages_below(FOUR_GIB, pages)?;
         if size != 0 {
             let got = fs::load(path, addr as *mut u8, (pages * 4096) as usize)?;
@@ -530,27 +528,24 @@ mod imp {
 
         let mods = load_modules(entry);
 
+        // 这里只量一下有多长，真正要交给内核的那份 map 要等信息结构和交接栈都
+        // 分配完再取。中间每分配一次都可能把一个 descriptor 拆成两三条，所以按
+        // 当前条数再留一点余量，最后按实际条数填。
         let Some(mm) = memory::map_get() else {
             fatal!("cannot get memory map for multiboot2");
         };
-        let map_max = mm.count();
+        let map_max = mm.count() + 8;
+        let mut mm = mm;
+        memory::map_free(&mut mm);
+
         let Some(map_buf) = memory::alloc_pool(map_max * size_of::<SimpleEntry>()) else {
             fatal!("cannot allocate multiboot2 memory map");
         };
         let map = map_buf as *mut SimpleEntry;
-        let map_slice = unsafe { core::slice::from_raw_parts_mut(map, map_max) };
-        let map_count = collect_mmap(&mm, map_slice);
-        let mut mm = mm;
-        memory::map_free(&mut mm);
 
         let fb = gop::fb();
         let rsdp = efi::tables::rsdp();
-        let revision = unsafe {
-            crate::st()
-                .as_ref()
-                .map(|s| s.hdr.revision)
-                .unwrap_or(0)
-        };
+        let revision = unsafe { crate::st().as_ref().map(|s| s.hdr.revision).unwrap_or(0) };
         let rsdp_size: u32 = if revision >= 0x0002_0000 { 36 } else { 20 };
 
         let mut need = Buf::count_only();
@@ -560,22 +555,19 @@ mod imp {
         }
         need.alloc_string(MB2_TAG_BOOTLOADER, "Platypux-Boot-RS");
         need.alloc(size_of::<BasicMem>() as u64);
-        need.alloc(
-            size_of::<TagMmap>() as u64 + map_count as u64 * size_of::<MmapEntry>() as u64,
-        );
+        need.alloc(size_of::<TagMmap>() as u64 + map_max as u64 * size_of::<MmapEntry>() as u64);
         if fb.valid {
             need.alloc(size_of::<TagFb>() as u64);
         }
-        for i in 0..mods.count {
-            need.alloc_string(MB2_TAG_MODULE, mods.path[i]);
+        for path in mods.path.iter().take(mods.count) {
+            need.alloc_string(MB2_TAG_MODULE, path);
         }
         if rsdp != 0 {
             need.alloc(size_of::<TagAcpi>() as u64 + rsdp_size as u64);
         }
         if img.shnum != 0 {
             need.alloc(
-                size_of::<TagElfSections>() as u64
-                    + img.shnum as u64 * img.shentsize as u64,
+                size_of::<TagElfSections>() as u64 + img.shnum as u64 * img.shentsize as u64,
             );
         }
         need.alloc(size_of::<Tag>() as u64);
@@ -584,11 +576,25 @@ mod imp {
         }
 
         let info_size = need.off;
-        let info_pages = (info_size + 4095) / 4096;
+        let info_pages = info_size.div_ceil(4096);
         let Some(info_addr) = memory::alloc_pages_below(FOUR_GIB, info_pages) else {
             fatal!("cannot allocate multiboot2 info below 4GiB");
         };
         memory::zero(info_addr, info_pages * 4096);
+
+        let Some(stack) = memory::alloc_pages_below(FOUR_GIB, 16) else {
+            fatal!("cannot allocate 32-bit stack below 4GiB");
+        };
+
+        // 信息结构、交接栈、模块、map 缓冲都已经分配完了，现在取的这张图才是
+        // 内核真正该照着用的：上面这些页在里面是 reserved，不会被当成空闲内存。
+        let Some(mm) = memory::map_get() else {
+            fatal!("cannot get memory map for multiboot2");
+        };
+        let map_slice = unsafe { core::slice::from_raw_parts_mut(map, map_max) };
+        let map_count = collect_mmap(&mm, map_slice);
+        let mut mm = mm;
+        memory::map_free(&mut mm);
 
         let mut out = Buf {
             base: info_addr as *mut u8,
@@ -625,9 +631,8 @@ mod imp {
             (*mem).mem_upper = (upper / 1024) as u32;
         }
 
-        let off = out.alloc(
-            size_of::<TagMmap>() as u64 + map_count as u64 * size_of::<MmapEntry>() as u64,
-        );
+        let off = out
+            .alloc(size_of::<TagMmap>() as u64 + map_count as u64 * size_of::<MmapEntry>() as u64);
         unsafe {
             let tag = out.ptr(off) as *mut TagMmap;
             (*tag).kind = MB2_TAG_MMAP;
@@ -734,10 +739,6 @@ mod imp {
 
         memory::free_pool(map_buf);
         drop(blob);
-
-        let Some(stack) = memory::alloc_pages_below(FOUR_GIB, 16) else {
-            fatal!("cannot allocate 32-bit stack below 4GiB");
-        };
 
         kprint!(
             "Multiboot2 info @ {:#x} ({} bytes), {} modules\n",

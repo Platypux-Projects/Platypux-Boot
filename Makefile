@@ -54,11 +54,13 @@ RV_LDFLAGS  := $(COMMON_LDFLAGS) --target=riscv64-unknown-elf \
 X86_OBJS := \
 	$(X86_BUILD)/obj/pe.o \
 	$(X86_BUILD)/obj/start.o \
-	$(X86_BUILD)/obj/jump.o
+	$(X86_BUILD)/obj/jump.o \
+	$(X86_BUILD)/obj/ap_trampoline.o
 
 RV_OBJS := \
 	$(RV_BUILD)/obj/pe.o \
-	$(RV_BUILD)/obj/start.o
+	$(RV_BUILD)/obj/start.o \
+	$(RV_BUILD)/obj/ap_trampoline.o
 
 .PHONY: all x86 rv lib bios clean env
 
@@ -121,10 +123,16 @@ $(X86_BUILD)/obj/start.o: asm/x86_64/start.S Makefile | $(X86_BUILD)/obj
 $(X86_BUILD)/obj/jump.o: asm/x86_64/jump.S Makefile | $(X86_BUILD)/obj
 	$(CC) $(X86_ASFLAGS) -c $< -o $@
 
+$(X86_BUILD)/obj/ap_trampoline.o: asm/x86_64/ap_trampoline.S Makefile | $(X86_BUILD)/obj
+	$(CC) $(X86_ASFLAGS) -c $< -o $@
+
 $(RV_BUILD)/obj/pe.o: asm/pe.S Makefile | $(RV_BUILD)/obj
 	$(CC) $(RV_ASFLAGS) -c $< -o $@
 
 $(RV_BUILD)/obj/start.o: asm/riscv64/start.S Makefile | $(RV_BUILD)/obj
+	$(CC) $(RV_ASFLAGS) -c $< -o $@
+
+$(RV_BUILD)/obj/ap_trampoline.o: asm/riscv64/ap_trampoline.S Makefile | $(RV_BUILD)/obj
 	$(CC) $(RV_ASFLAGS) -c $< -o $@
 
 $(X86_ELF): $(X86_OBJS) $(X86_LIB) link/x86_64.ld

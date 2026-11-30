@@ -25,10 +25,9 @@ impl MemMap {
 
     pub fn count(&self) -> usize {
         if self.desc_size == 0 {
-            0
-        } else {
-            self.size / self.desc_size
+            return 0;
         }
+        self.size / self.desc_size
     }
 
     pub fn descriptor(&self, index: usize) -> Option<EfiMemoryDescriptor> {
@@ -97,8 +96,15 @@ pub fn map_get() -> Option<MemMap> {
         let mut desc: usize = 0;
         let mut ver: u32 = 0;
 
-        let status =
-            unsafe { (bs.get_memory_map)(&mut size, core::ptr::null_mut(), &mut key, &mut desc, &mut ver) };
+        let status = unsafe {
+            (bs.get_memory_map)(
+                &mut size,
+                core::ptr::null_mut(),
+                &mut key,
+                &mut desc,
+                &mut ver,
+            )
+        };
         if status != EFI_BUFFER_TOO_SMALL {
             return None;
         }
@@ -136,7 +142,14 @@ pub fn map_get() -> Option<MemMap> {
 pub fn alloc_pages(pages: u64) -> Option<u64> {
     let bs = boot_services()?;
     let mut addr: u64 = 0;
-    let status = unsafe { (bs.allocate_pages)(ALLOCATE_ANY_PAGES, EFI_LOADER_DATA, pages as usize, &mut addr) };
+    let status = unsafe {
+        (bs.allocate_pages)(
+            ALLOCATE_ANY_PAGES,
+            EFI_LOADER_DATA,
+            pages as usize,
+            &mut addr,
+        )
+    };
     if failed(status) {
         None
     } else {
@@ -147,7 +160,8 @@ pub fn alloc_pages(pages: u64) -> Option<u64> {
 pub fn alloc_pages_at(addr: u64, pages: u64) -> Option<u64> {
     let bs = boot_services()?;
     let mut a = addr;
-    let status = unsafe { (bs.allocate_pages)(ALLOCATE_ADDRESS, EFI_LOADER_DATA, pages as usize, &mut a) };
+    let status =
+        unsafe { (bs.allocate_pages)(ALLOCATE_ADDRESS, EFI_LOADER_DATA, pages as usize, &mut a) };
     if failed(status) {
         None
     } else {
@@ -158,8 +172,14 @@ pub fn alloc_pages_at(addr: u64, pages: u64) -> Option<u64> {
 pub fn alloc_pages_below(max_addr: u64, pages: u64) -> Option<u64> {
     let bs = boot_services()?;
     let mut a = max_addr;
-    let status =
-        unsafe { (bs.allocate_pages)(ALLOCATE_MAX_ADDRESS, EFI_LOADER_DATA, pages as usize, &mut a) };
+    let status = unsafe {
+        (bs.allocate_pages)(
+            ALLOCATE_MAX_ADDRESS,
+            EFI_LOADER_DATA,
+            pages as usize,
+            &mut a,
+        )
+    };
     if failed(status) {
         None
     } else {

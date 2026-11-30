@@ -260,14 +260,12 @@ pub type EfiGetMemoryMap = unsafe extern "efiapi" fn(
     *mut usize,
     *mut u32,
 ) -> EfiStatus;
-pub type EfiAllocatePool =
-    unsafe extern "efiapi" fn(u32, usize, *mut *mut c_void) -> EfiStatus;
+pub type EfiAllocatePool = unsafe extern "efiapi" fn(u32, usize, *mut *mut c_void) -> EfiStatus;
 pub type EfiFreePool = unsafe extern "efiapi" fn(*mut c_void) -> EfiStatus;
 pub type EfiCreateEvent =
     unsafe extern "efiapi" fn(u32, usize, *mut c_void, *mut EfiEvent) -> EfiStatus;
 pub type EfiSetTimer = unsafe extern "efiapi" fn(EfiEvent, u32, u64) -> EfiStatus;
-pub type EfiWaitForEvent =
-    unsafe extern "efiapi" fn(usize, *mut EfiEvent, *mut usize) -> EfiStatus;
+pub type EfiWaitForEvent = unsafe extern "efiapi" fn(usize, *mut EfiEvent, *mut usize) -> EfiStatus;
 pub type EfiSignalEvent = unsafe extern "efiapi" fn(EfiEvent) -> EfiStatus;
 pub type EfiCloseEvent = unsafe extern "efiapi" fn(EfiEvent) -> EfiStatus;
 pub type EfiCheckEvent = unsafe extern "efiapi" fn(EfiEvent) -> EfiStatus;
@@ -295,9 +293,9 @@ pub type EfiImageLoad = unsafe extern "efiapi" fn(
     usize,
     *mut EfiHandle,
 ) -> EfiStatus;
-pub type EfiImageStart = unsafe extern "efiapi" fn(EfiHandle, *mut usize, *mut *mut Char16) -> EfiStatus;
-pub type EfiExit =
-    unsafe extern "efiapi" fn(EfiHandle, EfiStatus, usize, *mut Char16) -> EfiStatus;
+pub type EfiImageStart =
+    unsafe extern "efiapi" fn(EfiHandle, *mut usize, *mut *mut Char16) -> EfiStatus;
+pub type EfiExit = unsafe extern "efiapi" fn(EfiHandle, EfiStatus, usize, *mut Char16) -> EfiStatus;
 pub type EfiImageUnload = unsafe extern "efiapi" fn(EfiHandle) -> EfiStatus;
 pub type EfiExitBootServices = unsafe extern "efiapi" fn(EfiHandle, usize) -> EfiStatus;
 pub type EfiGetNextMonotonicCount = unsafe extern "efiapi" fn(*mut u64) -> EfiStatus;
@@ -388,8 +386,7 @@ pub struct EfiBootServices {
     pub create_event_ex: EfiCreateEventEx,
 }
 
-pub type EfiResetSystem =
-    unsafe extern "efiapi" fn(u32, EfiStatus, usize, *mut c_void);
+pub type EfiResetSystem = unsafe extern "efiapi" fn(u32, EfiStatus, usize, *mut c_void);
 
 #[repr(C)]
 pub struct EfiRuntimeServices {
@@ -462,8 +459,7 @@ pub struct EfiFileProtocol {
     pub set_position: unsafe extern "efiapi" fn(*mut Self, u64) -> EfiStatus,
     pub get_info:
         unsafe extern "efiapi" fn(*mut Self, *mut Guid, *mut usize, *mut c_void) -> EfiStatus,
-    pub set_info:
-        unsafe extern "efiapi" fn(*mut Self, *mut Guid, usize, *mut c_void) -> EfiStatus,
+    pub set_info: unsafe extern "efiapi" fn(*mut Self, *mut Guid, usize, *mut c_void) -> EfiStatus,
     pub flush: unsafe extern "efiapi" fn(*mut Self) -> EfiStatus,
 }
 
@@ -483,8 +479,7 @@ pub const EFI_FILE_MODE_READ: u64 = 0x0000_0000_0000_0001;
 #[repr(C)]
 pub struct EfiSimpleFileSystemProtocol {
     pub revision: u64,
-    pub open_volume:
-        unsafe extern "efiapi" fn(*mut Self, *mut *mut EfiFileProtocol) -> EfiStatus,
+    pub open_volume: unsafe extern "efiapi" fn(*mut Self, *mut *mut EfiFileProtocol) -> EfiStatus,
 }
 
 pub const PIXEL_RED_GREEN_BLUE_RESERVED_8BIT: u32 = 0;
@@ -548,6 +543,5 @@ pub struct EfiGraphicsOutputProtocol {
 #[repr(C)]
 pub struct RiscvEfiBootProtocol {
     pub revision: u64,
-    pub get_boot_hart_id:
-        unsafe extern "efiapi" fn(*mut Self, *mut u64) -> EfiStatus,
+    pub get_boot_hart_id: unsafe extern "efiapi" fn(*mut Self, *mut u64) -> EfiStatus,
 }

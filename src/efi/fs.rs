@@ -106,9 +106,7 @@ pub fn size(path: &str) -> Option<u64> {
 
     let mut guid = FILE_INFO_GUID;
     let mut needed: usize = 0;
-    let status = unsafe {
-        ((*file).get_info)(file, &mut guid, &mut needed, core::ptr::null_mut())
-    };
+    let status = unsafe { ((*file).get_info)(file, &mut guid, &mut needed, core::ptr::null_mut()) };
     if status != EFI_BUFFER_TOO_SMALL {
         close(file);
         return None;
@@ -136,8 +134,9 @@ pub fn load(path: &str, dst: *mut u8, max: usize) -> Option<u64> {
         if remain == 0 {
             let mut probe = [0u8; 1];
             let mut n: usize = 1;
-            let status =
-                unsafe { ((*file).read)(file, &mut n, probe.as_mut_ptr() as *mut core::ffi::c_void) };
+            let status = unsafe {
+                ((*file).read)(file, &mut n, probe.as_mut_ptr() as *mut core::ffi::c_void)
+            };
             if !failed(status) && n != 0 {
                 close(file);
                 return None;
@@ -146,9 +145,8 @@ pub fn load(path: &str, dst: *mut u8, max: usize) -> Option<u64> {
         }
 
         let mut n = remain;
-        let status = unsafe {
-            ((*file).read)(file, &mut n, dst.add(total) as *mut core::ffi::c_void)
-        };
+        let status =
+            unsafe { ((*file).read)(file, &mut n, dst.add(total) as *mut core::ffi::c_void) };
         if failed(status) {
             close(file);
             return None;
@@ -204,5 +202,8 @@ pub fn load_alloc(path: &str) -> Option<Blob> {
     unsafe {
         *buf.add(size as usize) = 0;
     }
-    Some(Blob { ptr: buf, len: size })
+    Some(Blob {
+        ptr: buf,
+        len: size,
+    })
 }

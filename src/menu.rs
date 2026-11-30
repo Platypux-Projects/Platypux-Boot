@@ -97,8 +97,8 @@ fn draw_menu(cfg: &Config, sel: usize, remaining: i32) {
     console::clear();
 
     let mut width = 44i32;
-    for i in 0..cfg.entry_count {
-        let l = cfg.entries[i].title.len() as i32 + 18;
+    for entry in cfg.entries.iter().take(cfg.entry_count) {
+        let l = entry.title.len() as i32 + 18;
         width = width.max(l);
     }
     width = width.min(52);
@@ -109,8 +109,8 @@ fn draw_menu(cfg: &Config, sel: usize, remaining: i32) {
     y += 1;
 
     let mut buf = [0u8; 192];
-    for i in 0..cfg.entry_count {
-        let n = format_entry(&mut buf, i, &cfg.entries[i]);
+    for (i, entry) in cfg.entries.iter().take(cfg.entry_count).enumerate() {
+        let n = format_entry(&mut buf, i, entry);
         let text = core::str::from_utf8(&buf[..n]).unwrap_or("");
         draw_line(x, y, width, text, i == sel);
         y += 1;
@@ -130,9 +130,7 @@ fn draw_menu(cfg: &Config, sel: usize, remaining: i32) {
 }
 
 fn poll_key() -> Option<EfiInputKey> {
-    let Some(st_ref) = (unsafe { st().as_ref() }) else {
-        return None;
-    };
+    let st_ref = (unsafe { st().as_ref() })?;
     let con_in = st_ref.con_in;
     if con_in.is_null() {
         return None;
@@ -168,7 +166,11 @@ impl EditBuf {
         let mut buf = [0u8; CMDLINE_MAX];
         let n = src.len().min(CMDLINE_MAX - 1);
         buf[..n].copy_from_slice(&src.as_bytes()[..n]);
-        Self { buf, len: n, pos: n }
+        Self {
+            buf,
+            len: n,
+            pos: n,
+        }
     }
 
     fn as_str(&self) -> &str {
@@ -218,7 +220,7 @@ fn edit_entry(entry: &mut Entry) {
             console::set_cursor(2, 5);
             kprint!("> ");
 
-            let start = if eb.pos > 72 { eb.pos - 72 } else { 0 };
+            let start = eb.pos.saturating_sub(72);
             let visible = (eb.len - start).min(72);
             for i in 0..visible {
                 putc(eb.buf[start + i] as char);

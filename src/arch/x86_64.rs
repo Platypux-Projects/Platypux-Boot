@@ -2,14 +2,15 @@
 // Copyright 2026 PlatypuxOS contributors
 use crate::efi::{memory, RESET_COLD};
 use crate::elf::Image;
+use crate::fatal;
 use crate::gop;
 use crate::pb::PB_HHDM_BASE;
 use crate::proto::is_ram_type;
-use crate::fatal;
 
 const PTE_P: u64 = 0x001;
 const PTE_W: u64 = 0x002;
 const PTE_PS: u64 = 0x080;
+const PTE_PAT: u64 = 1 << 12;
 const PTE_NX: u64 = 1u64 << 63;
 const PTE_ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
 const PDE_2M_MASK: u64 = 0x000F_FFFF_FFE0_0000;
@@ -76,7 +77,10 @@ fn pd_split(pd: Table, idx: usize) -> bool {
             return false;
         };
         let base = e & PDE_2M_MASK;
-        let flags = e & (PTE_P | PTE_W | PTE_NX);
+        // 只搬 P/W/NX 会把 PCD/PWT/PAT 丢掉：同一个 2 MiB 里其它 4 KiB 页的
+        // 访存类型会跟着变（MMIO 变 WB 就是这么来的）。低 12 位里除了 PS 之外
+        // 全部保留，PAT 在 bit 12 上单独带上。
+        let flags = (e & 0xFFF & !PTE_PS) | (e & PTE_PAT) | (e & PTE_NX);
         for i in 0..512 {
             *pt.add(i) = (base + i as u64 * 4096) | flags;
         }
@@ -203,7 +207,13 @@ pub fn build_page_tables(img: &Image, bits: u8) -> u64 {
     if fb.valid && fb.size != 0 {
         let end = fb.address + fb.size;
         max_end = max_end.max(end);
-        if !range_map_2m(root, top, fb.address, fb.address + fb.size, PTE_P | PTE_W | PTE_NX) {
+        if !range_map_2m(
+            root,
+            top,
+            fb.address,
+            fb.address + fb.size,
+            PTE_P | PTE_W | PTE_NX,
+        ) {
             fatal!("cannot map framebuffer");
         }
     }
@@ -211,10 +221,7 @@ pub fn build_page_tables(img: &Image, bits: u8) -> u64 {
     if PB_HHDM_BASE != 0 && max_end != 0 {
         let hhdm_end = PB_HHDM_BASE + max_end;
         if !canonical(PB_HHDM_BASE, bits) || !canonical(hhdm_end - 1, bits) {
-            fatal!(
-                "physical memory end {:#x} does not fit HHDM",
-                max_end
-            );
+            fatal!("physical memory end {:#x} does not fit HHDM", max_end);
         }
         let mut a = 0u64;
         while a < max_end {
@@ -289,6 +296,11 @@ pub fn build_page_tables(img: &Image, bits: u8) -> u64 {
     }
 
     root_pa
+}
+
+pub fn map_identity_4k(root_pa: u64, bits: u8, va: u64, flags: u64) -> bool {
+    let top: i32 = if bits == 57 { 48 } else { 39 };
+    map_4k(root_pa as Table, top, va, va, flags)
 }
 
 static HAS_RDRAND: crate::sync::SyncCell<bool> = crate::sync::SyncCell::new(false);

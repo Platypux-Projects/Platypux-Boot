@@ -33,6 +33,7 @@
 #define PB_REQUEST_KERNEL      13
 #define PB_REQUEST_EFI         14
 #define PB_REQUEST_KASLR_INFO  15
+#define PB_REQUEST_AP_START    16
 
 #define PB_FLAG_MEMMAP      (1ULL << 0)
 #define PB_FLAG_FRAMEBUFFER (1ULL << 1)
@@ -165,6 +166,21 @@ struct pb_kaslr_info_response {
     uint64_t range_start;
     uint64_t range_end;
     uint64_t enabled;
+};
+
+struct pb_ap_start_request {
+    struct pb_request request;
+    uint64_t entry;
+    uint64_t arg;
+    uint64_t stack_size;
+    uint64_t flags;
+};
+
+struct pb_ap_start_response {
+    uint64_t cpus;
+    uint64_t started;
+    uint64_t failed;
+    uint64_t bsp_index;
 };
 
 #endif

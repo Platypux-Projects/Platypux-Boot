@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 PlatypuxOS contributors
 use crate::efi::fs;
-use crate::sync::SyncCell;
 use crate::kprint;
+use crate::sync::SyncCell;
 use core::mem::MaybeUninit;
 
 pub const PB_MAX_ENTRIES: usize = 16;
@@ -23,6 +23,12 @@ pub struct CString<const N: usize> {
     len: usize,
 }
 
+impl<const N: usize> Default for CString<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<const N: usize> CString<N> {
     pub const fn new() -> Self {
         Self {
@@ -31,7 +37,7 @@ impl<const N: usize> CString<N> {
         }
     }
 
-    pub fn from_str(s: &str) -> Self {
+    pub fn parse(s: &str) -> Self {
         let mut out = Self::new();
         out.set(s);
         out
@@ -77,6 +83,12 @@ pub struct Entry {
     pub module_count: usize,
 }
 
+impl Default for Entry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Entry {
     pub fn clear(&mut self) {
         self.title = CString::new();
@@ -114,6 +126,12 @@ pub struct Config {
     pub default_index: usize,
     pub entry_count: usize,
     pub entries: [Entry; PB_MAX_ENTRIES],
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Config {

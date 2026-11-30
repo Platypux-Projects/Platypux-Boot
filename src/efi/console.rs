@@ -150,7 +150,11 @@ pub fn puts(s: &str) {
                 unsafe { out_string(BS.as_ptr()) };
             }
             _ => {
-                let code = if (c as u32) <= 0xFFFF { c as u16 } else { b'?' as u16 };
+                let code = if (c as u32) <= 0xFFFF {
+                    c as u16
+                } else {
+                    b'?' as u16
+                };
                 line.push(code);
             }
         }

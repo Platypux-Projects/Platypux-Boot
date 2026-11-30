@@ -11,8 +11,8 @@ use crate::efi::{
     EFI_LOADER_DATA, EFI_UNUSABLE_MEMORY,
 };
 use crate::gop;
-use crate::pb::*;
 use crate::kprint;
+use crate::pb::*;
 
 pub fn boot_main() {
     let Some(cfg) = config::load() else {
@@ -63,7 +63,7 @@ pub fn load_blob(path: &str) -> Option<(u64, u64)> {
     if size == 0 {
         return Some((0, 0));
     }
-    let pages = (size + 4095) / 4096;
+    let pages = size.div_ceil(4096);
     let addr = memory::alloc_pages(pages)?;
     let got = fs::load(path, addr as *mut u8, (pages * 4096) as usize)?;
     if got != size {
@@ -127,7 +127,7 @@ pub fn fill_fb(fb: &mut PbFramebuffer) {
 }
 
 pub fn alloc_stack(bytes: u64) -> u64 {
-    let pages = (bytes + 4095) / 4096;
+    let pages = bytes.div_ceil(4096);
     match memory::alloc_pages(pages) {
         Some(addr) => addr + pages * 4096,
         None => crate::fatal!("cannot allocate kernel stack"),
