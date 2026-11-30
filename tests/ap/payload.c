@@ -30,7 +30,7 @@ struct pb_ap_start_response {
     u64 cpus;
     u64 started;
     u64 failed;
-    u64 bsp_index;
+    u64 bsp_cpu_index;
 };
 
 #if defined(__x86_64__)
@@ -121,6 +121,11 @@ static void putdec(u64 v)
         putc(buf[--n]);
 }
 
+/* AP 是在 BSP 跳进内核之前就被拉起来的，跑 entry 的时候内核的 .bss、
+   全局初始化都还不存在。所以入口第一件事就是原地等 BSP 放行。 */
+static volatile u64 ap_gate;
+static volatile u64 ap_turn = 1;
+
 #if defined(__x86_64__)
 void ap_entry(u64 cpu, u64 arg)
 #else
@@ -130,6 +135,11 @@ void ap_entry(u64 hartid, u64 cpu, u64 arg)
 #if defined(__x86_64__)
     u64 hartid = 0;
 #endif
+    while (ap_gate == 0)
+        ;
+    while (ap_turn != cpu)
+        ;
+
     puts_("AP  cpu=");
     putdec(cpu);
     puts_(" hart=");
@@ -137,6 +147,7 @@ void ap_entry(u64 hartid, u64 cpu, u64 arg)
     puts_(" arg=");
     puthex(arg);
     puts_("\n");
+    ap_turn = cpu + 1;
 
     for (;;)
         halt_forever();
@@ -179,12 +190,16 @@ void kmain(void)
         putdec(resp->started);
         puts_(" failed=");
         putdec(resp->failed);
-        puts_(" bsp=");
-        putdec(resp->bsp_index);
+        puts_(" bsp_cpu=");
+        putdec(resp->bsp_cpu_index);
         puts_("\n");
     }
 
     puts_("ap-test: BSP spinning\n");
+    /* 放行要放在 BSP 全部输出之后：AP 一旦开始打印，两边同时写串口
+       会把这一行拆散。 */
+    ap_gate = 1;
+
     for (;;)
         halt_forever();
 }

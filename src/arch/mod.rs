@@ -101,6 +101,39 @@ pub fn smp_start() -> SmpStarted {
     }
 }
 
+/// 关中断，返回关之前的状态。
+pub fn interrupts_off() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let flags: u64;
+        unsafe {
+            core::arch::asm!("pushfq; pop {}", out(reg) flags, options(nomem, preserves_flags));
+            core::arch::asm!("cli", options(nomem, nostack, preserves_flags));
+        }
+        flags & (1 << 9) != 0
+    }
+    #[cfg(target_arch = "riscv64")]
+    {
+        let bits: u64;
+        unsafe {
+            core::arch::asm!("csrr {}, sstatus", out(reg) bits, options(nomem, nostack));
+            core::arch::asm!("csrc sstatus, {}", in(reg) 2u64, options(nomem, nostack));
+        }
+        bits & 2 != 0
+    }
+}
+
+pub fn interrupts_on() {
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        core::arch::asm!("sti", options(nomem, nostack, preserves_flags));
+    }
+    #[cfg(target_arch = "riscv64")]
+    unsafe {
+        core::arch::asm!("csrs sstatus, {}", in(reg) 2u64, options(nomem, nostack));
+    }
+}
+
 pub fn boot_hartid() -> u64 {
     #[cfg(target_arch = "x86_64")]
     {

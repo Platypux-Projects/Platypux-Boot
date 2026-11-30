@@ -207,9 +207,16 @@ pub fn exit_boot_services() {
             None => fatal!("cannot get memory map before ExitBootServices"),
         };
 
+        // 这一返回固件的 IDT 和中断处理程序就全作废了，可固件只保证关掉
+        // 8254，LAPIC 定时器之类还 armed 的中断源会跳进一个不存在的处理
+        // 程序。进固件之前先把中断关掉；调用失败再恢复原状重试。
+        let was_on = crate::arch::interrupts_off();
         let status = unsafe { (bs.exit_boot_services)(image_handle(), mm.key) };
         if !failed(status) {
             return;
+        }
+        if was_on {
+            crate::arch::interrupts_on();
         }
         map_free(&mut mm);
     }

@@ -214,7 +214,7 @@ pub struct PbApStartResponse {
     pub cpus: u64,
     pub started: u64,
     pub failed: u64,
-    pub bsp_index: u64,
+    pub bsp_cpu_index: u64,
 }
 
 #[repr(C)]

@@ -84,7 +84,9 @@ fn process_requests(img: &mut Image, resp: &mut NativeResponses) -> bool
 pub fn build_memmap() -> Option<(*mut PbMemmapEntry, u64)>
 ```
 
-取一份内存图，按描述符数分配池数组，逐条转换：常规内存→usable(1)，Loader code/data→bootloader(6)，BootServices code/data→usable(1)，ACPI reclaim→3，ACPI NVS→4，Unusable→bad(5)，其余→reserved(2)。`length` 是 `pages*4096`。转完释放内存图缓冲区。
+取一份内存图，按描述符数加 8 项分配池数组，逐条转换：常规内存→usable(1)，Loader code/data→bootloader(6)，BootServices code/data→usable(1)，ACPI reclaim→3，ACPI NVS→4，Unusable→bad(5)，其余→reserved(2)。`length` 是 `pages*4096`。转完释放内存图缓冲区。
+
+多要的 8 项是给最后一步用的：数组本身是快照**之后**才分配的，在快照里它还挂在 Conventional 上，原样交给内核等于让内核把承载内存图的那页当空闲页收走。所以填完之后要把覆盖这个数组的那一段挖出来改成 bootloader——必要时把一条描述符拆成“前段 + bootloader + 后段”。容量不够就整条降级，宁可少报几个字节的可用内存。
 
 它按的是调用那一刻的内存图，所以调用点就是“哪些页算加载器的”这条分界线：页表、AP 栈、跳板页这些在它之后分配的，在内核眼里仍然是 Conventional。`boot` 里它排在 `build_page_tables` 和 `smp_prepare` 后面、`ExitBootServices` 前面，中间只夹着一次重取内存图的 `ExitBootServices` 重试。
 

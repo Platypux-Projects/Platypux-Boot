@@ -354,6 +354,13 @@ pub fn start() -> SmpStarted {
         return out;
     }
 
+    // 退出 BootServices 之后 IDT 已经作废，但 UEFI 只保证关掉 8254，别的
+    // 中断源（LAPIC 定时器、别处仍 armed 的设备）还可能把 CPU 拽进一个
+    // 不存在的处理程序。发 IPI 之前先把中断关掉。
+    unsafe {
+        core::arch::asm!("cli", options(nomem, nostack, preserves_flags));
+    }
+
     // 从这里开始要写 ICR，先切到我们自己建的表：LAPIC 页在那张表里是 UC，
     // 固件那张表的属性不可知，缓存住的 ICR 写请求在真机上可能一直落不到 APIC。
     // 加载器的代码、数据、栈在这张表里都是有的（build_page_tables 建过），

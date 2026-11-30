@@ -395,7 +395,7 @@ pub fn boot(entry: &Entry) -> ! {
         resp.ap_start.cpus = r.cpus;
         resp.ap_start.started = r.started;
         resp.ap_start.failed = r.failed;
-        resp.ap_start.bsp_index = 0;
+        resp.ap_start.bsp_cpu_index = 0;
     }
 
     #[cfg(target_arch = "x86_64")]

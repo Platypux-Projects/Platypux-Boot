@@ -87,8 +87,10 @@ fn pb_mem_type(kind: u32) -> u32 {
 pub fn build_memmap() -> Option<(*mut PbMemmapEntry, u64)> {
     let mm = memory::map_get()?;
     let n = mm.count();
-    let bytes = n * core::mem::size_of::<PbMemmapEntry>();
-    let entries = memory::alloc_pool(bytes)? as *mut PbMemmapEntry;
+    let ent = core::mem::size_of::<PbMemmapEntry>();
+    // 多要几项：reserve_self 可能把一条覆盖到数组的条目拆成三条。
+    let cap = n + 8;
+    let entries = memory::alloc_pool(cap * ent)? as *mut PbMemmapEntry;
 
     for (i, d) in mm.iter().enumerate() {
         unsafe {
@@ -101,9 +103,97 @@ pub fn build_memmap() -> Option<(*mut PbMemmapEntry, u64)> {
         }
     }
 
+    // 这个数组本身是快照之后才分配的，在快照里还挂在 Conventional 上。
+    // 原样交给内核，内核会把自己的内存图当空闲页收走——所以在这里把
+    // 覆盖到它的那段降级成 bootloader。
+    let mut count = n;
+    let head = entries as u64 & !0xFFF;
+    let tail = (entries as u64 + (cap * ent) as u64 + 0xFFF) & !0xFFF;
+    unsafe {
+        reserve_range(entries, &mut count, cap, head, tail);
+    }
+
     let mut mm = mm;
     memory::map_free(&mut mm);
-    Some((entries, n as u64))
+    Some((entries, count as u64))
+}
+
+unsafe fn insert_entry(e: *mut PbMemmapEntry, count: &mut usize, idx: usize, val: PbMemmapEntry) {
+    let n = *count;
+    core::ptr::copy(e.add(idx), e.add(idx + 1), n - idx);
+    *e.add(idx) = val;
+    *count = n + 1;
+}
+
+/// 把 [start, end) 从可用内存里摘出来。容量不够时整条降级，宁可少报
+/// 一点可用内存，也不能漏报——漏报的代价是内核把正在用的页发出去。
+unsafe fn reserve_range(
+    e: *mut PbMemmapEntry,
+    count: &mut usize,
+    cap: usize,
+    start: u64,
+    end: u64,
+) {
+    let mut i = 0usize;
+    while i < *count {
+        let d = *e.add(i);
+        let a = d.base;
+        let b = d.base.saturating_add(d.length);
+        if b <= start || a >= end || d.kind == PB_MEM_BOOTLOADER {
+            i += 1;
+            continue;
+        }
+        let lo = a.max(start);
+        let hi = b.min(end);
+        let head = a < start;
+        let tail = b > end;
+        let need = head as usize + tail as usize;
+        if *count + need > cap {
+            *e.add(i) = PbMemmapEntry {
+                base: a,
+                length: b - a,
+                kind: PB_MEM_BOOTLOADER,
+                reserved: 0,
+            };
+            i += 1;
+            continue;
+        }
+
+        let boot = PbMemmapEntry {
+            base: lo,
+            length: hi - lo,
+            kind: PB_MEM_BOOTLOADER,
+            reserved: 0,
+        };
+        let mut parts = [boot; 3];
+        let mut nparts = 0usize;
+        if head {
+            parts[nparts] = PbMemmapEntry {
+                base: a,
+                length: lo - a,
+                kind: d.kind,
+                reserved: 0,
+            };
+            nparts += 1;
+        }
+        parts[nparts] = boot;
+        nparts += 1;
+        if tail {
+            parts[nparts] = PbMemmapEntry {
+                base: hi,
+                length: b - hi,
+                kind: d.kind,
+                reserved: 0,
+            };
+            nparts += 1;
+        }
+
+        *e.add(i) = parts[0];
+        for (k, part) in parts.iter().enumerate().take(nparts).skip(1) {
+            insert_entry(e, count, i + k, *part);
+        }
+        i += nparts;
+    }
 }
 
 pub fn fill_fb(fb: &mut PbFramebuffer) {

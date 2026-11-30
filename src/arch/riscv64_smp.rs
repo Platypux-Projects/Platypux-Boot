@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 PlatypuxOS contributors
-use crate::acpi::{self, le16, le32};
+use crate::acpi::{self, le16, le32, le64};
 use crate::arch::riscv64;
+use crate::arch::riscv64::{fdt_be32, FDT_BEGIN_NODE, FDT_END_NODE, FDT_MAGIC, FDT_NOP, FDT_PROP};
 use crate::arch::SmpStarted;
 use crate::efi::{self, memory};
 use crate::kprint;
@@ -41,6 +42,7 @@ struct State {
     satp: u64,
     entry: u64,
     arg: u64,
+    timebase: u64,
     ready: bool,
 }
 
@@ -55,6 +57,7 @@ impl State {
             satp: 0,
             entry: 0,
             arg: 0,
+            timebase: 0,
             ready: false,
         }
     }
@@ -90,21 +93,29 @@ unsafe fn sbi_hart_start(hartid: u64, start: u64, opaque: u64) -> i64 {
     err
 }
 
-unsafe fn collect_harts(st: &mut State) {
-    let rsdp = efi::tables::rsdp();
-    let rhct = acpi::find_table(rsdp, b"RHCT");
-    if rhct == 0 {
-        kprint!("SMP: no ACPI RHCT\n");
-        return;
+fn push_hart(st: &mut State, hart: u64) {
+    if st.count < MAX_APS && !st.harts[..st.count].contains(&hart) {
+        st.harts[st.count] = hart;
+        st.count += 1;
     }
+}
 
+unsafe fn parse_rhct(rhct: u64, st: &mut State) -> u64 {
     let p = rhct as *const u8;
     let len = le32(p.add(4)) as usize;
+    if len < 56 {
+        kprint!("SMP: malformed RHCT\n");
+        return 0;
+    }
+    // 表头 offset 40 是 time_base_freq（36 字节 ACPI 头 + 4 字节 reserved），
+    // 全系统一个，和 DTB 的 /cpus/timebase-frequency 等价。
+    let timebase = if len >= 48 { le64(p.add(40)) } else { 0 };
+
     let count = le32(p.add(48)) as usize;
     let off = le32(p.add(52)) as usize;
-    if len < 56 || off >= len {
+    if off >= len {
         kprint!("SMP: malformed RHCT\n");
-        return;
+        return timebase;
     }
 
     let mut cur = off;
@@ -118,14 +129,117 @@ unsafe fn collect_harts(st: &mut State) {
             break;
         }
         if kind == RHCT_NODE_RINTC && nlen >= 24 {
-            let hart = le32(p.add(cur + 8)) as u64;
-            if st.count < MAX_APS && !st.harts[..st.count].contains(&hart) {
-                st.harts[st.count] = hart;
-                st.count += 1;
-            }
+            push_hart(st, le32(p.add(cur + 8)) as u64);
         }
         cur += nlen;
     }
+    timebase
+}
+
+unsafe fn name_is(p: *const u8, n: usize, s: &[u8]) -> bool {
+    n == s.len() && acpi::bytes_eq(p, s)
+}
+
+/// 没有 RHCT 的板子只有 DTB。顺着 FDT 结构块走一遍，收 `/cpus/cpu@N` 的
+/// `reg` 和 `/cpus` 的 `timebase-frequency`。返回 0 表示这个 DTB 不可用。
+unsafe fn scan_dtb(fdt: u64, st: &mut State) -> u64 {
+    if fdt == 0 {
+        return 0;
+    }
+    let base = fdt as *const u8;
+    if fdt_be32(base) != FDT_MAGIC {
+        return 0;
+    }
+    let off_struct = fdt_be32(base.add(8)) as usize;
+    let off_strings = fdt_be32(base.add(12)) as usize;
+    let size_struct = fdt_be32(base.add(36)) as usize;
+
+    let blk = base.add(off_struct);
+    let strtab = base.add(off_strings);
+    let mut pos = 0usize;
+    let mut depth = 0usize;
+    let mut in_cpus = false;
+    let mut is_cpu = false;
+    let mut timebase = 0u64;
+
+    while pos + 4 <= size_struct {
+        let tok = fdt_be32(blk.add(pos));
+        pos += 4;
+        match tok {
+            FDT_BEGIN_NODE => {
+                let mut n = 0usize;
+                while pos + n < size_struct && *blk.add(pos + n) != 0 {
+                    n += 1;
+                }
+                let name = blk.add(pos);
+                pos += (n + 1 + 3) & !3usize;
+                depth += 1;
+                if depth == 2 && name_is(name, n, b"cpus") {
+                    in_cpus = true;
+                }
+                is_cpu = depth == 3
+                    && in_cpus
+                    && (name_is(name, n, b"cpu") || (n > 4 && acpi::bytes_eq(name, b"cpu@")));
+            }
+            FDT_END_NODE => {
+                if depth == 2 {
+                    in_cpus = false;
+                }
+                is_cpu = false;
+                depth = depth.saturating_sub(1);
+            }
+            FDT_PROP => {
+                if pos + 8 > size_struct {
+                    break;
+                }
+                let len = fdt_be32(blk.add(pos)) as usize;
+                let noff = fdt_be32(blk.add(pos + 4)) as usize;
+                pos += 8;
+                let padded = (len + 3) & !3usize;
+                if pos + padded > size_struct {
+                    break;
+                }
+                let pname = strtab.add(noff);
+                if is_cpu && len >= 4 && acpi::bytes_eq(pname, b"reg\0") {
+                    push_hart(st, fdt_be32(blk.add(pos)) as u64);
+                }
+                if timebase == 0
+                    && len >= 4
+                    && (depth == 1 || (depth == 2 && in_cpus))
+                    && acpi::bytes_eq(pname, b"timebase-frequency\0")
+                {
+                    timebase = fdt_be32(blk.add(pos)) as u64;
+                }
+                pos += padded;
+            }
+            FDT_NOP => {}
+            _ => break,
+        }
+    }
+    timebase
+}
+
+/// 枚举 AP。RHCT 是 ACPI 路线，DTB 是设备树路线，两者能同时存在
+/// （QEMU 带 ACPI 时两边都有一份），按 hart id 去重后合并。
+unsafe fn collect_harts(st: &mut State) {
+    let rsdp = efi::tables::rsdp();
+    let rhct = acpi::find_table(rsdp, b"RHCT");
+    let mut timebase = 0u64;
+    if rhct != 0 {
+        timebase = parse_rhct(rhct, st);
+    }
+
+    let dtb_timebase = scan_dtb(efi::tables::dtb(), st);
+    if dtb_timebase != 0 {
+        timebase = dtb_timebase;
+    }
+
+    st.timebase = if timebase != 0 {
+        timebase
+    } else {
+        // 两条路都拿不到频率时的保守值。QEMU virt 就是这个数。
+        10_000_000
+    };
 }
 
 fn write64(addr: u64, value: u64) {
@@ -238,6 +352,12 @@ pub fn start() -> SmpStarted {
         return out;
     }
 
+    // 和 x86 同理：退出 BootServices 之后原有的 trap 向量不能再用，先把
+    // SIE 清掉再让 AP 上线。
+    unsafe {
+        core::arch::asm!("csrc sstatus, {}", in(reg) 2u64, options(nomem, nostack));
+    }
+
     let tramp = st.tramp_pa;
     let data = st.data_pa;
     for i in 0..st.count {
@@ -253,9 +373,13 @@ pub fn start() -> SmpStarted {
             continue;
         }
 
+        // 上限一秒。timebase 从 DTB 或 RHCT 里取，不能按 QEMU virt 的
+        // 10 MHz 写死：1 GHz 的核上 10^7 只有 10 ms，慢一点的 SBI 会被
+        // 误判成起不来。
+        let limit = st.timebase.max(1);
         let deadline = rdtime();
         while read64(data + D_COUNTER_SLOT) <= i as u64 {
-            if rdtime().wrapping_sub(deadline) > 10_000_000 {
+            if rdtime().wrapping_sub(deadline) > limit {
                 break;
             }
             core::hint::spin_loop();

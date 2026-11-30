@@ -145,17 +145,17 @@ struct pb_ap_start_request {
     uint64_t entry, arg, stack_size, flags;
 };
 struct pb_ap_start_response {
-    uint64_t cpus, started, failed, bsp_index;
+    uint64_t cpus, started, failed, bsp_cpu_index;
 };
 ```
 
-`entry` 是 AP 要跳进去的函数地址，按内核页表解释，填高半虚拟地址即可，不需要额外映射。`arg` 原样传到 AP 的第二个参数。`stack_size` 是每核栈字节数，0 表示默认 16 KiB，非 0 会向上取整到页、上限 1 MiB；栈顶给的是物理地址，x86 上 16 字节对齐，和交给 BSP 的栈口径一致，细节见 [ap-start.md](ap-start.md)。`flags` 既不使用也不检查，必须填 0。整个请求 64 字节，`size` 要写 64，写小了加载器按格式非法拒绝启动。
+`entry` 是 AP 要跳进去的函数地址，按内核页表解释，填高半虚拟地址即可，不需要额外映射。`arg` 原样传到 AP 的第二个参数。`stack_size` 是每核栈字节数，0 表示默认 16 KiB，非 0 会向上取整到页、上限 1 MiB；栈顶给的是物理地址，x86 上满足 SysV 的 `rsp % 16 == 8`（跳板压了返回地址），细节见 [ap-start.md](ap-start.md)。`flags` 既不使用也不检查，必须填 0。整个请求 64 字节，`size` 要写 64，写小了加载器按格式非法拒绝启动。
 
 `entry == 0` 等同于没请求：加载器照样把 `response` 指过去（内容全零），但不启动任何 AP。重复的 AP_START 只有第一条生效，后面的只回填指针，不改变已有结果。
 
-`cpus` 是枚举到的 AP 数，已经去掉 BSP、按 ID 去重、上限 64。`started` 是真正切到内核页表并跳到 `entry` 的核数，判定点在跳板里那条 `jmp`/`jr` 之前，所以函数体自己崩了也照样算进去。`failed = cpus - started`。`bsp_index` 保留，当前恒 0。
+`cpus` 是枚举到的 AP 数，已经去掉 BSP、按 ID 去重、上限 64。`started` 是真正切到内核页表并跳到 `entry` 的核数，判定点在跳板里那条 `jmp`/`jr` 之前，所以函数体自己崩了也照样算进去。`failed = cpus - started`。`bsp_cpu_index` 是 BSP 的 cpu 序号，当前恒 0——AP 的序号是 `1..=cpus`，所以这个 0 不在 AP 序列里，不能拿去索引 AP 数组。
 
-启动发生在 `ExitBootServices` 之后、BSP 跳进内核之前，此时内核页表已建好，AP 能直接访问内核地址空间。两架构的机制、寄存器约定和限制见 [ap-start.md](ap-start.md)。
+启动发生在 `ExitBootServices` 之后、BSP 跳进内核之前。内核页表已经建好，AP 能直接访问内核地址空间，但内核自己的 `.bss` 清零、构造函数、`kmain` 都还没跑，所以 `entry` 必须先原地等 BSP 放行再碰全局状态——两架构的机制、寄存器约定和这一条时序约束见 [ap-start.md](ap-start.md)。
 
 ## 旧加载器与兼容
 

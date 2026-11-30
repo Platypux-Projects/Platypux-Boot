@@ -55,8 +55,17 @@ ap_long:
     movq 0x9020, %rsi
     xorq %rbp, %rbp
     lock incq 0x9028
+    /* SysV 的函数入口是 rsp % 16 == 8：call 压了一个返回地址。这里用 jmp
+       进去，编译器却仍按 call 语义对齐栈，所以手工压一个返回地址，凑出
+       rsp % 16 == 8。entry 返回就落到下面的停机循环，不会跑飞。 */
+    pushq $0x8000 + (ap_park - ap_trampoline_start)
     movq 0x9030, %rax
     jmp *%rax
+
+ap_park:
+    cli
+    hlt
+    jmp ap_park
 
     .p2align 3
 ap_gdt:

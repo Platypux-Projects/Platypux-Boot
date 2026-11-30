@@ -362,15 +362,15 @@ pub unsafe fn jump_linux(entry: u64, hartid: u64, dtb: u64, stack: u64) -> ! {
     );
 }
 
-const FDT_MAGIC: u32 = 0xD00D_FEED;
-const FDT_BEGIN_NODE: u32 = 1;
-const FDT_END_NODE: u32 = 2;
-const FDT_PROP: u32 = 3;
-const FDT_NOP: u32 = 4;
+pub const FDT_MAGIC: u32 = 0xD00D_FEED;
+pub const FDT_BEGIN_NODE: u32 = 1;
+pub const FDT_END_NODE: u32 = 2;
+pub const FDT_PROP: u32 = 3;
+pub const FDT_NOP: u32 = 4;
 
 const RHCT_NODE_ISA_STRING: u16 = 0x0000;
 
-unsafe fn fdt_be32(p: *const u8) -> u32 {
+pub unsafe fn fdt_be32(p: *const u8) -> u32 {
     u32::from_be_bytes([*p, *p.add(1), *p.add(2), *p.add(3)])
 }
 

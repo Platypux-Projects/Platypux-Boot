@@ -180,7 +180,7 @@ struct pb_ap_start_response {
     uint64_t cpus;
     uint64_t started;
     uint64_t failed;
-    uint64_t bsp_index;
+    uint64_t bsp_cpu_index;
 };
 
 #endif

@@ -10,7 +10,10 @@ use crate::proto::is_ram_type;
 const PTE_P: u64 = 0x001;
 const PTE_W: u64 = 0x002;
 const PTE_PS: u64 = 0x080;
-const PTE_PAT: u64 = 1 << 12;
+/* PAT 在 2 MiB PDE 上是 bit 12，在 4 KiB PTE 上是 bit 7。bit 12 在 4 KiB
+表项里属于物理地址，照搬过去会让整页 PA 偏移 4 KiB。 */
+const PTE_PAT_2M: u64 = 1 << 12;
+const PTE_PAT_4K: u64 = 1 << 7;
 const PTE_NX: u64 = 1u64 << 63;
 const PTE_ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
 const PDE_2M_MASK: u64 = 0x000F_FFFF_FFE0_0000;
@@ -77,14 +80,18 @@ fn pd_split(pd: Table, idx: usize) -> bool {
             return false;
         };
         let base = e & PDE_2M_MASK;
-        // 只搬 P/W/NX 会把 PCD/PWT/PAT 丢掉：同一个 2 MiB 里其它 4 KiB 页的
-        // 访存类型会跟着变（MMIO 变 WB 就是这么来的）。低 12 位里除了 PS 之外
-        // 全部保留，PAT 在 bit 12 上单独带上。
-        let flags = (e & 0xFFF & !PTE_PS) | (e & PTE_PAT) | (e & PTE_NX);
+        // 低 12 位里除了 PS 之外都是属性（P/W/PWT/PCD/A/D/PAT），全部搬到
+        // 4K 表项上；只有 PAT 要换位——2M 在 bit 12，4K 在 bit 7。
+        let mut flags = (e & 0xFFF & !PTE_PS) | (e & PTE_NX);
+        if e & PTE_PAT_2M != 0 {
+            flags |= PTE_PAT_4K;
+        }
         for i in 0..512 {
             *pt.add(i) = (base + i as u64 * 4096) | flags;
         }
-        *pd.add(idx) = pt as u64 | PTE_P | (e & PTE_W);
+        // 指向页表的这一级不能带 NX：NX 是逐级生效的，PD 项设了 NX，下面
+        // 的 4K 表项写成可执行也没用。NX 已经下放到每个 PTE 上了。
+        *pd.add(idx) = pt as u64 | (e & 0xFFF & !PTE_PS);
         true
     }
 }

@@ -86,9 +86,9 @@ make -C tests/ap all     # 产出 build-x86/ap-test.elf 与 build-rv/ap-test.elf
 ```
 
 把对应产物装进 FAT 镜像当 `/boot/platypux-kernel.elf`，连同 `tests/ap/boot.cfg` 一起，
-用 `-smp 4` 起 QEMU。判据是最后那行 `ap-test: cpus=3 started=3 failed=0 bsp=0`；
-几个 AP 打印的 `AP cpu=N ...` 会同时往一个串口写，互相插入属正常现象。
-完整流程见 `docs/ap-start.md`。
+用 `-smp 4` 起 QEMU。判据是 `ap-test: cpus=3 started=3 failed=0 bsp_cpu=0`，之后三个 AP
+按序号打印 `AP cpu=1/2/3 ...`。载荷自己也演示了入口必须先等 BSP 放行。完整流程见
+`docs/ap-start.md`。
 
 ## 目录
 
