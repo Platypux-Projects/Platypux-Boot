@@ -87,6 +87,50 @@ const POLL_LIMIT: usize = 2000;
 const REQ_MAX: usize = 64;
 const RESP_MAX: usize = 512;
 
+/// 脏区缓冲的容量。倒计时那种局部重画通常只有一块，8 足够应付一帧里的
+/// 零散改动；真满了就并成整屏，宁可多传也不漏传。
+const DAMAGE_MAX: usize = 8;
+
+/// 一块脏区：屏幕坐标，右/下开区间，单位像素。
+#[derive(Clone, Copy)]
+struct Damage {
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+}
+
+impl Damage {
+    const EMPTY: Damage = Damage {
+        x: 0,
+        y: 0,
+        w: 0,
+        h: 0,
+    };
+
+    /// 相交或紧挨着就当同一块。逐像素标记（字形混合）全靠这一步并起来，
+    /// 否则列表几行字就被拆碎。
+    fn touches(self, o: Damage) -> bool {
+        self.x <= o.x + o.w
+            && o.x <= self.x + self.w
+            && self.y <= o.y + o.h
+            && o.y <= self.y + self.h
+    }
+
+    fn union(self, o: Damage) -> Damage {
+        let x = self.x.min(o.x);
+        let y = self.y.min(o.y);
+        let x1 = (self.x + self.w).max(o.x + o.w);
+        let y1 = (self.y + self.h).max(o.y + o.h);
+        Damage {
+            x,
+            y,
+            w: x1 - x,
+            h: y1 - y,
+        }
+    }
+}
+
 struct Gpu {
     common: u64,
     notify: u64,
@@ -102,8 +146,10 @@ struct Gpu {
     width: u32,
     height: u32,
     resource: u32,
-    /// 上一帧有没有提交过。`present` 靠它跳过空转。
-    dirty: bool,
+    /// 上一版画面改过哪些区块。`present` 只把这些区块推给设备，没改过
+    /// 就完全不碰 PCI。
+    damage: [Damage; DAMAGE_MAX],
+    ndamage: usize,
 }
 
 impl Gpu {
@@ -123,8 +169,42 @@ impl Gpu {
             width: 0,
             height: 0,
             resource: 0,
-            dirty: false,
+            damage: [Damage::EMPTY; DAMAGE_MAX],
+            ndamage: 0,
         }
+    }
+
+    /// 把一块脏区并进缓冲。
+    fn add_damage(&mut self, d: Damage) {
+        let mut d = d;
+        let mut i = 0;
+        while i < self.ndamage {
+            if self.damage[i].touches(d) {
+                d = d.union(self.damage[i]);
+                self.ndamage -= 1;
+                self.damage[i] = self.damage[self.ndamage];
+                i = 0; // 并完之后可能又碰到别的块，从头再扫一遍
+                continue;
+            }
+            i += 1;
+        }
+        if self.ndamage < DAMAGE_MAX {
+            self.damage[self.ndamage] = d;
+            self.ndamage += 1;
+        } else {
+            self.mark_all();
+        }
+    }
+
+    /// 整屏都脏（首帧、滚动这类改动）。
+    fn mark_all(&mut self) {
+        self.damage[0] = Damage {
+            x: 0,
+            y: 0,
+            w: self.width,
+            h: self.height,
+        };
+        self.ndamage = 1;
     }
 }
 
@@ -471,19 +551,19 @@ impl Gpu {
         self.cmd0(&w, &mut resp, "SET_SCANOUT")
     }
 
-    fn transfer_2d(&mut self, width: u32, height: u32, resource: u32) -> bool {
+    fn transfer_2d(&mut self, d: Damage, resource: u32) -> bool {
         let mut w = W::new(CMD_TRANSFER_TO_HOST_2D);
-        w.rect(0, 0, width, height);
-        w.u64(0); // offset
+        w.rect(d.x, d.y, d.w, d.h);
+        w.u64(0); // 区块位置由 rect 表达，offset 从资源起点算
         w.u32(resource);
         w.u32(0); // padding
         let mut resp = [0u8; 32];
         self.cmd0(&w, &mut resp, "RESOURCE_ATTACH_BACKING")
     }
 
-    fn flush(&mut self, width: u32, height: u32, resource: u32) -> bool {
+    fn flush(&mut self, d: Damage, resource: u32) -> bool {
         let mut w = W::new(CMD_RESOURCE_FLUSH);
-        w.rect(0, 0, width, height);
+        w.rect(d.x, d.y, d.w, d.h);
         w.u32(resource);
         w.u32(0);
         let mut resp = [0u8; 32];
@@ -666,24 +746,49 @@ pub fn init() -> Option<Fb> {
 /// 把这一版画面推给设备。
 ///
 /// 2D 资源的像素就在客户机内存里，但设备并不知道我们什么时候写完——所以
-/// 要把脏区 transfer 一遍再 flush。整屏一次 memcpy，几毫秒的事。
+/// 要把脏区 transfer 一遍再 flush。只传改动过的区块：首帧是整屏一次
+/// memcpy，倒计时那种只改一条的情况就只传那一条。
 pub fn present() {
     if !active() {
         return;
     }
     let g = unsafe { GPU.as_mut() };
-    if !g.dirty {
+    if g.ndamage == 0 {
         return;
     }
-    g.dirty = false;
-    let (w, h, r) = (g.width, g.height, g.resource);
-    g.transfer_2d(w, h, r);
-    g.flush(w, h, r);
+    let n = g.ndamage;
+    g.ndamage = 0;
+    let r = g.resource;
+    for i in 0..n {
+        let d = g.damage[i];
+        g.transfer_2d(d, r);
+        g.flush(d, r);
+    }
 }
 
-/// 标记画面变了，等下一次 `present` 提交。
+/// 标记整屏都变了，等下一次 `present` 提交。
 pub fn mark_dirty() {
     if active() {
-        unsafe { GPU.as_mut() }.dirty = true;
+        unsafe { GPU.as_mut() }.mark_all();
     }
+}
+
+/// 标记一块矩形变了。越界部分裁掉；`present` 只提交标记过的区块。
+pub fn mark_dirty_rect(x: i32, y: i32, w: i32, h: i32) {
+    if !active() {
+        return;
+    }
+    let g = unsafe { GPU.as_mut() };
+    let (vw, vh) = (g.width as i32, g.height as i32);
+    let (x0, y0) = (x.max(0), y.max(0));
+    let (x1, y1) = ((x + w).min(vw), (y + h).min(vh));
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    g.add_damage(Damage {
+        x: x0 as u32,
+        y: y0 as u32,
+        w: (x1 - x0) as u32,
+        h: (y1 - y0) as u32,
+    });
 }

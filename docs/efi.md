@@ -324,8 +324,9 @@ impl Config {
 
 ```rust
 pub fn init() -> Option<gop::Fb>      // 接管成功返回可绘制的帧缓冲
-pub fn present()                      // 把脏区 transfer + flush 给设备
-pub fn mark_dirty()                   // 标记画面变了
+pub fn present()                      // 把脏区逐块 transfer + flush 给设备
+pub fn mark_dirty()                   // 标记整屏都变了
+pub fn mark_dirty_rect(x, y, w, h)    // 只标记一块矩形
 pub fn active() -> bool
 ```
 
@@ -349,9 +350,14 @@ MMIO 区域靠 PCI capability 链表定位（`cfg_type`：1=common、2=notify、
 
 关键认知：**virtio-gpu 的显存是客户机自己的 RAM**。像素写到 `alloc_pages`
 的普通内存里，设备并不自动感知，所以每次画完要 `TRANSFER_TO_HOST_2D`
-把脏区搬给设备、`RESOURCE_FLUSH` 通知 scanout 刷新。`term.rs` 的绘制
-原语调 `mark_dirty`，`puts`/`clear` 结束时调 `display::present`。这块
-内存本来就是 WB，不做 WC 改造。
+把脏区搬给设备、`RESOURCE_FLUSH` 通知 scanout 刷新。`term.rs`/`gfx.rs`
+的绘制原语按实际画过的矩形调 `mark_dirty_rect`，`puts`/`clear` 结束时调
+`display::present`。这块内存本来就是 WB，不做 WC 改造。
+
+脏区缓冲是定长的 8 块小表：新矩形与已有块相交或紧挨着就并成一块（逐像素
+的字形混合正是靠这一步收拢，否则几行字就把表撑碎）；表满了退化成整屏一次
+提交，宁可多传也不漏传。`present` 只对表里的每块各发一条 transfer + flush，
+倒计时那种只改状态条的局部重画就只搬那一条，不再整屏 memcpy。
 
 排查时踩过的坑：`RESOURCE_CREATE_2D` 的命令号是 **0x0101**——凭直觉写成
 0x0102 结果那是 `RESOURCE_UNREF`，设备一直回"资源不存在"，从串口的
@@ -364,13 +370,13 @@ MMIO 区域靠 PCI capability 链表定位（`cfg_type`：1=common、2=notify、
 ```rust
 pub fn init(mode: u8) -> bool      // mode 取 config::PB_GPU_*
 pub fn name() -> &'static str      // "virtio-gpu (self-hosted)" / "GOP"
-pub fn present() / mark_dirty()
+pub fn present() / mark_dirty() / mark_dirty_rect(x, y, w, h)
 ```
 
 按 `boot.cfg` 的 `gpu` 键分发：`virtio` 只走自带驱动（失败退 GOP），
 `gop` 只走 GOP，`auto` 先 GOP 后 virtio-gpu。选择结果记在
-`Display:` 那行里（`name()`），上层只需要 `present`/`mark_dirty`
-两个转发。
+`Display:` 那行里（`name()`），上层只需要 `present`/`mark_dirty(_rect)`
+这组转发。GOP 直接写显存，脏区标记在它这里是空操作。
 
 ## tables：RSDP / SMBIOS / DTB
 

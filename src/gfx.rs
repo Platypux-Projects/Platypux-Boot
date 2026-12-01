@@ -5,8 +5,8 @@
 //! 半透明面板、圆角、位图缩放、渐变、抗锯齿文字（文字在 `term` 里）。
 //!
 //! 全部按 `gop::fb()` 的通道掩码打包颜色，所以 RGB/BGR/自定义掩码的
-//! 帧缓冲都能正确出图。每次改动都过 `mark_dirty`，virtio-gpu 才知道
-//! 哪块内存变了；整帧画完由调用方 `present()` 提交一次。
+//! 帧缓冲都能正确出图。每次改动都按实际画过的矩形标脏（`mark_dirty_rect`），
+//! virtio-gpu 的 `present()` 就只提交那几块，局部重画不用整屏传一遍。
 
 use crate::efi::{display, gop};
 use crate::image::Bitmap;
@@ -101,7 +101,7 @@ fn get(f: &gop::Fb, x: i32, y: i32) -> Option<u32> {
 
 pub fn write_pixel(x: i32, y: i32, c: u32) {
     put(&fb(), x, y, c);
-    display::mark_dirty();
+    display::mark_dirty_rect(x, y, 1, 1);
 }
 
 /// 实心矩形。
@@ -121,7 +121,7 @@ pub fn fill_rect(x: i32, y: i32, w: i32, h: i32, c: u32) {
             unsafe { p.add(i).write_volatile(c) };
         }
     }
-    display::mark_dirty();
+    display::mark_dirty_rect(x0, y0, x1 - x0, y1 - y0);
 }
 
 /// 单个像素的 alpha 混合（0..255）。读回帧缓冲上已有的颜色再叠。
@@ -149,7 +149,7 @@ pub fn blend_at(x: i32, y: i32, r: u8, g: u8, b: u8, a: u8) {
     let ng = ((g as u32 * a + bg as u32 * inv) / 255) as u8;
     let nb = ((b as u32 * a + bb as u32 * inv) / 255) as u8;
     put(&f, x, y, pack_fb(&f, nr, ng, nb));
-    display::mark_dirty();
+    display::mark_dirty_rect(x, y, 1, 1);
 }
 
 /// 半透明矩形。`a` 是 0..255。
@@ -180,7 +180,7 @@ pub fn blend_rect(x: i32, y: i32, w: i32, h: i32, r: u8, g: u8, b: u8, a: u8) {
             unsafe { base.add((py * s + px) as usize).write_volatile(pack_fb(&f, nr, ng, nb)) };
         }
     }
-    display::mark_dirty();
+    display::mark_dirty_rect(x0, y0, x1 - x0, y1 - y0);
 }
 
 /// 圆角半透明面板。四个角按半径裁掉，边仍是直角矩形。
@@ -229,7 +229,7 @@ pub fn round_rect(
             unsafe { base.add((py * s + px) as usize).write_volatile(pack_fb(&f, nr, ng, nb)) };
         }
     }
-    display::mark_dirty();
+    display::mark_dirty_rect(x0, y0, x1 - x0, y1 - y0);
 }
 
 /// 1 像素描边（矩形框）。
@@ -315,7 +315,7 @@ pub fn blit_scaled_clipped(
             }
         }
     }
-    display::mark_dirty();
+    display::mark_dirty_rect(x0, y0, x1 - x0, y1 - y0);
 }
 
 /// 等比铺满整屏（cover），多出来的部分居中裁掉。

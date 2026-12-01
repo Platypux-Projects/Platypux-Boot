@@ -56,3 +56,9 @@ pub fn present() {
 pub fn mark_dirty() {
     virtio::mark_dirty();
 }
+
+/// 标记帧缓冲上一块矩形变了。`gfx` 的绘制原语都走这里，`present` 按块提交，
+/// 局部重画就只传那一小块。
+pub fn mark_dirty_rect(x: i32, y: i32, w: i32, h: i32) {
+    virtio::mark_dirty_rect(x, y, w, h);
+}

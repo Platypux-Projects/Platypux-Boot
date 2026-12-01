@@ -277,8 +277,8 @@ impl Term {
         }
         // 帧缓冲在 GOP 下就是显存，写完即生效；virtio-gpu 的"显存"是
         // 普通内存，得由我们告诉设备哪里变了。改动都从这里过，所以标记
-        // 放这一处就够。
-        display::mark_dirty();
+        // 放这一处就够，而且只标真正填过的那块。
+        display::mark_dirty_rect(x0, y0, x1 - x0, y1 - y0);
     }
 
     fn colors(attr: u8) -> ((u8, u8, u8), (u8, u8, u8)) {
@@ -432,6 +432,8 @@ impl Term {
             let base = fb.address as *mut u8;
             core::ptr::copy(base.add(band), base, total - band);
         }
+        // 整屏上移了一行：被搬过的那片都算脏，不止下面新填的那一条。
+        display::mark_dirty_rect(0, 0, fb.width as i32, (self.rows - 1) * self.cell_h);
         let (_, bg) = Self::colors(self.attr);
         let color = self.pack(bg.0, bg.1, bg.2);
         let top = (self.rows - 1) * self.cell_h;
@@ -794,7 +796,6 @@ pub fn text_px(x: i32, baseline: i32, s: &str, fg: (u8, u8, u8)) -> i32 {
             _ => cx += t.glyph_px(cx, baseline, c, fg),
         }
     }
-    crate::gfx::mark_dirty();
     cx - x
 }
 
@@ -845,7 +846,6 @@ pub fn text_px_sized(x: i32, baseline: i32, s: &str, fg: (u8, u8, u8), px: i32) 
             _ => cx += glyph_px_sized(t, cx, baseline, c, fg, px),
         }
     }
-    crate::gfx::mark_dirty();
     cx - x
 }
 
