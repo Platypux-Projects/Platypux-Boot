@@ -22,6 +22,13 @@ use core::mem::MaybeUninit;
 pub const MAX_LABELS: usize = 4;
 pub const MAX_IMAGES: usize = 4;
 
+/// 壁纸铺屏方式。
+///
+/// 前两档一定把整张图完整显示出来，后两档可能裁掉边缘：
+///   * `Stretch` —— 非等比拉伸到整屏，画面会变形但不裁剪；
+///   * `Contain` —— 等比缩放，整张图放进屏幕，多出来的边用 desktop-color 补；
+///   * `Cover`   —— 等比放大到铺满整屏，多出来的部分裁掉；
+///   * `Center`  —— 原尺寸居中，屏幕放不下就裁掉四周。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Scale {
     Stretch,
@@ -267,7 +274,8 @@ impl Theme {
             dir: CString::new(),
             desktop_image: CString::new(),
             desktop_color: (10, 28, 40),
-            desktop_scale: Scale::Cover,
+            // 默认拉伸铺满整屏：不留边也不裁图，代价是画面会轻微变形。
+            desktop_scale: Scale::Stretch,
             title_text: CString::new(),
             title_color: (255, 255, 255),
             title_left: Coord {
@@ -438,22 +446,24 @@ fn parse_align(s: &str) -> Align {
     }
 }
 
+/// `desktop-image-scale` 的取值。
+///
+/// `stretch` 非等比铺满、`contain` 等比缩放（两者都保证整张图可见），
+/// `cover` 铺满并裁剪、`center` 原尺寸居中。写错或留空按 `stretch` 处理，
+/// 与默认主题一致：铺满整屏，宁可轻微变形也不留边。
 fn parse_scale(s: &str) -> Scale {
     let s = s.trim();
-    if ["stretch", "scale", "fill"]
-        .iter()
-        .any(|v| s.eq_ignore_ascii_case(v))
-    {
+    let any = |list: &[&str]| list.iter().any(|v| s.eq_ignore_ascii_case(v));
+    if any(&["stretch", "fill", "拉伸"]) {
         Scale::Stretch
-    } else if s.eq_ignore_ascii_case("contain") || s.eq_ignore_ascii_case("fit") {
+    } else if any(&["contain", "fit", "scale", "缩放", "完整"]) {
         Scale::Contain
-    } else if ["center", "tile", "none"]
-        .iter()
-        .any(|v| s.eq_ignore_ascii_case(v))
-    {
+    } else if any(&["cover", "crop", "铺满", "裁剪"]) {
+        Scale::Cover
+    } else if any(&["center", "none", "tile", "原图"]) {
         Scale::Center
     } else {
-        Scale::Cover
+        Scale::Stretch
     }
 }
 

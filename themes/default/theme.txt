@@ -16,9 +16,14 @@
 # =============================================================================
 
 # ---- 桌面 ----
+#  desktop-image-scale 取值：
+#    contain  等比缩放，整张图完整显示，多出来的边用 desktop-color 补
+#    stretch  非等比拉伸铺满整屏，画面会变形但同样不裁剪（默认）
+#    cover    等比放大铺满整屏，多出来的部分裁掉
+#    center   原尺寸居中，屏幕放不下就裁掉四周
 desktop-image: "background.jpg"
 desktop-color: "#0b2735"
-desktop-image-scale: "cover"
+desktop-image-scale: "stretch"
 
 # ---- 标题 ----
 title-text: "PlatypuxOS"
