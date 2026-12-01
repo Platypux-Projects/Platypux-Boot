@@ -37,10 +37,14 @@ ap_pm32:
     orl $0x900, %eax
     wrmsr
 
-    /* INIT 之后 CR0 是 0x60000010，CD/NW 都是置位的。直接在当前值上 or 一位 PG，
-       AP 就会带着关缓存的 CR0 进内核。这里改用 BSP 的 CR0（0x9038）。 */
-    movl 0x9038, %eax
-    orl $0x80000001, %eax
+    /* INIT 之后 CR0 是 0x60000010，CD/NW 都置位。直接在当前值上 or 一位 PG，
+       AP 就会带着关缓存的状态进内核；照搬 BSP 的 CR0 又会把 WP 一起带过来，
+       而 WP=1 时切 64 位代码段在 KVM 下会三重故障（跳板页本身是只读映射）。
+       所以这里按固定组合重建：清 CD/NW，置 ET/MP/NE/PE/PG，WP 留到 long mode
+       之后再打开。 */
+    movl %cr0, %eax
+    andl $0x9FFFFFFF, %eax
+    orl $0x80000033, %eax
     movl %eax, %cr0
     ljmpl $0x10, $0x8000 + (ap_long - ap_trampoline_start)
 
@@ -50,6 +54,11 @@ ap_long:
     movw %ax, %ds
     movw %ax, %es
     movw %ax, %ss
+    /* 已经进了 long mode，再补上写保护，和 BSP 的 CR0 保持一致。 */
+    movq %cr0, %rax
+    orq $0x10000, %rax
+    movq %rax, %cr0
+
     movq 0x9010, %rsp
     movq 0x9018, %rdi
     movq 0x9020, %rsi

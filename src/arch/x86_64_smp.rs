@@ -21,7 +21,6 @@ const D_CPU: u64 = DATA_PA + 0x18;
 const D_ARG: u64 = DATA_PA + 0x20;
 const D_ONLINE: u64 = DATA_PA + 0x28;
 const D_ENTRY: u64 = DATA_PA + 0x30;
-const D_CR0: u64 = DATA_PA + 0x38;
 
 const PTE_P: u64 = 1 << 0;
 const PTE_W: u64 = 1 << 1;
@@ -42,7 +41,6 @@ struct State {
     x2apic: bool,
     cr3: u64,
     cr4: u64,
-    cr0: u64,
     cycles_per_ms: u64,
     entry: u64,
     arg: u64,
@@ -59,7 +57,6 @@ impl State {
             x2apic: false,
             cr3: 0,
             cr4: 0,
-            cr0: 0,
             cycles_per_ms: 0,
             entry: 0,
             arg: 0,
@@ -100,14 +97,6 @@ fn read_cr4() -> u64 {
     let v: u64;
     unsafe {
         core::arch::asm!("mov {}, cr4", out(reg) v, options(nomem, nostack, preserves_flags));
-    }
-    v
-}
-
-fn read_cr0() -> u64 {
-    let v: u64;
-    unsafe {
-        core::arch::asm!("mov {}, cr0", out(reg) v, options(nomem, nostack, preserves_flags));
     }
     v
 }
@@ -247,7 +236,6 @@ pub fn prepare(page_table: u64, bits: u8, entry: u64, arg: u64, stack_size: u64)
     *st = State::new();
     st.cr3 = page_table;
     st.cr4 = read_cr4();
-    st.cr0 = read_cr0();
     st.entry = entry;
     st.arg = arg;
 
@@ -336,7 +324,6 @@ pub fn prepare(page_table: u64, bits: u8, entry: u64, arg: u64, stack_size: u64)
     }
 
     st.cycles_per_ms = calibrate();
-    write64(D_CR0, st.cr0);
     write64(D_CR4, st.cr4);
     write64(D_CR3, st.cr3);
     st.ready = true;
