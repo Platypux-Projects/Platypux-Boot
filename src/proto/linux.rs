@@ -5,6 +5,8 @@
 mod imp {
     use crate::config::Entry;
     use crate::efi::{self, fs, gop, memory};
+    use crate::proto::require_signature;
+    use crate::verify::Kind;
     use crate::{fatal, kprint};
 
     const LINUX_BOOT_FLAG: u16 = 0xAA55;
@@ -166,6 +168,7 @@ mod imp {
     }
 
     fn load_initrd(entry: &Entry, bp: *mut u8) {
+        require_signature(entry.initrd.as_str(), Kind::Image);
         let Some(size) = fs::size(entry.initrd.as_str()) else {
             fatal!("cannot stat initrd: {}", entry.initrd.as_str());
         };
@@ -207,6 +210,7 @@ mod imp {
             fatal!("linux entry has no kernel path");
         }
 
+        require_signature(entry.kernel.as_str(), Kind::Image);
         kprint!("Loading Linux kernel: {}\n", entry.kernel.as_str());
 
         let Some(blob) = fs::load_alloc(entry.kernel.as_str()) else {
@@ -378,6 +382,8 @@ mod imp {
     use crate::config::Entry;
     use crate::efi::{fs, memory};
     use crate::gop;
+    use crate::proto::require_signature;
+    use crate::verify::Kind;
     use crate::{fatal, kprint};
     use core::ffi::CStr;
 
@@ -840,6 +846,7 @@ mod imp {
             fatal!("linux entry has no kernel path");
         }
 
+        require_signature(entry.kernel.as_str(), Kind::Image);
         kprint!("Loading Linux Image: {}\n", entry.kernel.as_str());
 
         let Some(blob) = fs::load_alloc(entry.kernel.as_str()) else {
@@ -877,6 +884,7 @@ mod imp {
                 kprint!("Device tree: UEFI DTB @ {:#x}\n", dtb);
             } else if entry.fdt_count > 0 {
                 let path = entry.fdt[0].as_str();
+                require_signature(path, Kind::Image);
                 let Some(fbuf) = fs::load_alloc(path) else {
                     fatal!("cannot read device tree: {}", path);
                 };
@@ -896,6 +904,7 @@ mod imp {
             let mut initrd_start = 0u64;
             let mut initrd_size = 0u64;
             if !entry.initrd.is_empty() {
+                require_signature(entry.initrd.as_str(), Kind::Image);
                 let Some(size) = fs::size(entry.initrd.as_str()) else {
                     fatal!("cannot stat initrd: {}", entry.initrd.as_str());
                 };

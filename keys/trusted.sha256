@@ -1,0 +1,3 @@
+# 由 tools/sign.sh trust 生成，请勿手改。
+# 每行：证书整段 DER 的 SHA-256，空格，证书主题。
+7a9002dd34705ad353f17495dfbc707a0fa63d58b4d6e9108d923a32622263bf  CN=Platypux Image Signing Key

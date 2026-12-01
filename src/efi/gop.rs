@@ -20,6 +20,9 @@ pub struct Fb {
     pub blue_size: u8,
     pub blue_shift: u8,
     pub size: u64,
+    /// 帧缓冲是普通内存（virtio-gpu 的背板）而不是 MMIO 显存。
+    /// 这种不能设 WC：RAM 本来就是 WB，改成 UC/WC 只会更慢。
+    pub host_memory: bool,
 }
 
 impl Default for Fb {
@@ -45,6 +48,7 @@ impl Fb {
             blue_size: 0,
             blue_shift: 0,
             size: 0,
+            host_memory: false,
         }
     }
 }
@@ -53,6 +57,11 @@ static FB: SyncCell<Fb> = SyncCell::new(Fb::new());
 
 pub fn fb() -> Fb {
     FB.load()
+}
+
+/// 把别处（virtio-gpu）准备好的帧缓冲登记成"当前显示"。
+pub fn adopt(fb: Fb) {
+    FB.store(fb);
 }
 
 fn mask_shift(mut mask: u32) -> u8 {

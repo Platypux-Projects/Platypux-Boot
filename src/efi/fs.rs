@@ -5,12 +5,19 @@ use crate::sync::SyncCell;
 use crate::{boot_services, image_handle, memory};
 
 static ROOT: SyncCell<*mut EfiFileProtocol> = SyncCell::new(core::ptr::null_mut());
+static DEVICE: SyncCell<EfiHandle> = SyncCell::new(core::ptr::null_mut());
 
 const WPATH_MAX: usize = 512;
 
 #[inline]
 fn root() -> *mut EfiFileProtocol {
     ROOT.load()
+}
+
+/// 引导器自己所在的那个设备（ESP）。链式加载要用它的设备路径。
+#[inline]
+pub fn device_handle() -> EfiHandle {
+    DEVICE.load()
 }
 
 fn path_to_wide(path: &str, out: &mut [u16; WPATH_MAX]) -> bool {
@@ -72,6 +79,7 @@ pub fn init() -> bool {
         return false;
     }
     ROOT.store(volume);
+    DEVICE.store(device);
     true
 }
 
@@ -101,14 +109,11 @@ fn close(file: *mut EfiFileProtocol) {
     }
 }
 
-pub fn size(path: &str) -> Option<u64> {
-    let file = open(path)?;
-
+fn file_size(file: *mut EfiFileProtocol) -> Option<u64> {
     let mut guid = FILE_INFO_GUID;
     let mut needed: usize = 0;
     let status = unsafe { ((*file).get_info)(file, &mut guid, &mut needed, core::ptr::null_mut()) };
     if status != EFI_BUFFER_TOO_SMALL {
-        close(file);
         return None;
     }
 
@@ -121,8 +126,72 @@ pub fn size(path: &str) -> Option<u64> {
         Some(unsafe { (*(buf as *const EfiFileInfo)).file_size })
     };
     memory::free_pool(buf);
+    result
+}
+
+pub fn size(path: &str) -> Option<u64> {
+    let file = open(path)?;
+    let result = file_size(file);
     close(file);
     result
+}
+
+/// 带随机读的文件句柄。字体要用：字形散落在 `glyf` 表各处，
+/// 每次开文件再关掉太慢，而把整个 TTC 读进内存又不现实（动辄 20 MB）。
+pub struct Reader {
+    file: *mut EfiFileProtocol,
+    size: u64,
+}
+
+impl Reader {
+    pub fn open(path: &str) -> Option<Reader> {
+        let file = open(path)?;
+        let size = match file_size(file) {
+            Some(s) => s,
+            None => {
+                close(file);
+                return None;
+            }
+        };
+        Some(Reader { file, size })
+    }
+
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    pub fn read_at(&self, off: u64, buf: &mut [u8]) -> usize {
+        if off >= self.size || buf.is_empty() {
+            return 0;
+        }
+        let want = (buf.len() as u64).min(self.size - off) as usize;
+        unsafe {
+            if failed(((*self.file).set_position)(self.file, off)) {
+                return 0;
+            }
+            let mut got = want;
+            if failed(((*self.file).read)(
+                self.file,
+                &mut got,
+                buf.as_mut_ptr() as *mut core::ffi::c_void,
+            )) {
+                return 0;
+            }
+            got.min(want)
+        }
+    }
+}
+
+impl crate::font::Source for Reader {
+    fn read_at(&self, off: u64, buf: &mut [u8]) -> usize {
+        Reader::read_at(self, off, buf)
+    }
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        close(self.file);
+    }
 }
 
 pub fn load(path: &str, dst: *mut u8, max: usize) -> Option<u64> {

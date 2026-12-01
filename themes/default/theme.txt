@@ -1,0 +1,97 @@
+# =============================================================================
+#  PlatypuxOS 默认主题
+# -----------------------------------------------------------------------------
+#  版式参考 grub2-themes/config/theme-1080p.txt，配色按仓库根的
+#  ./background.jpg（湖泊风景）调过：深青蓝半透明面板 + 冰蓝高亮，白字
+#  在明亮壁纸上也读得清。
+#
+#  语法是 GRUB2 gfxmenu theme.txt 的实用子集：
+#      全局   key: "value"
+#      组件   + boot_menu { key = "value" }
+#  坐标支持 30%、100%-50、50%+10、center、纯像素；颜色为 #RRGGBB / #RGB。
+#  资源路径相对本文件所在目录；壁纸用 tools/mktheme.sh 从 background.jpg
+#  转成 baseline JPEG（引导器的 JPEG 解码器不支持 progressive）。
+#
+#  boot.cfg 里 theme = off 可关掉主题，退回纯字符菜单。
+# =============================================================================
+
+# ---- 桌面 ----
+desktop-image: "background.jpg"
+desktop-color: "#0b2735"
+desktop-image-scale: "cover"
+
+# ---- 标题 ----
+title-text: "PlatypuxOS"
+title-color: "#ffffff"
+title-left: "center"
+title-top: "8%"
+title-width: "80%"
+title-align: "center"
+title-font: "Sans Bold 40"
+
+# ---- 全局文字 ----
+font-size: 20
+hint-color: "#e8f6fb"
+hint-text: "UP/DOWN  Select     ENTER  Boot     E  Edit cmdline     ESC  Reset"
+
+# ---- 菜单面板 ----
++ boot_menu {
+  left = "8%"
+  top = "27%"
+  width = "42%"
+  height = "44%"
+  item_font = "Sans Regular 20"
+  item_color = "#dceef6"
+  selected_item_color = "#ffffff"
+  menu_bg = "#08202e"
+  menu_alpha = 175
+  menu_radius = 14
+  menu_border_color = "#7fd4e8"
+  menu_border_alpha = 150
+  selected_item_bg = "#1b6c8f"
+  selected_item_alpha = 215
+  item_height = 46
+  item_spacing = 8
+  item_padding = 22
+  item_align = "left"
+  show_numbers = "on"
+  show_protocol = "on"
+  icon_dir = "icons"
+  icon_width = 32
+  icon_height = 32
+  item_icon_space = 14
+}
+
+# ---- 倒计时标签（%d 换成剩余秒数）----
++ label {
+  top = "82%"
+  left = "center"
+  width = "40%"
+  align = "center"
+  id = "__timeout__"
+  text = "Booting in %d seconds"
+  color = "#eaf7fc"
+  font = "Sans Regular 18"
+  bg_color = "#08202e"
+  bg_alpha = 150
+}
+
+# ---- 进度条 ----
++ progress_bar {
+  top = "87%"
+  left = "center"
+  width = "30%"
+  height = 4
+  fg_color = "#7fd4e8"
+  bg_color = "#ffffff"
+  alpha = 70
+}
+
+# ---- 右上角品牌条（PNG，带 alpha）----
++ image {
+  top = "4%"
+  left = "100%-480"
+  width = 460
+  height = 56
+  file = "badge.png"
+}

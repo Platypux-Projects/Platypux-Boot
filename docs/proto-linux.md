@@ -8,6 +8,8 @@
 pub fn boot(entry: &Entry) -> !
 ```
 
+读文件之前先过 `require_signature`（`Kind::Image`）：验签不通过就停机，bzImage 的头一个字节都不会被解释。initrd 和 FDT 走同一道闸门，规则见 `docs/secureboot.md`。
+
 先把整个文件读进内存，然后做一串硬性校验，全部不通过即 fatal：`fsize >= 0x206`，`0x202` 处的 4 字节等于 `"HdrS"`（`0x53726448`）；`0x1F1` 的 `setup_sects` 为 0 时按 4 处理，`rm_size = (setup_sects + 1) * 512` 必须小于文件长度；`0x206` 的协议版本不低于 `0x202`；`0x211` 的 `loadflags` 必须置了 `LOADED_HIGH`（bit0）；`0x1FE` 的 boot flag 必须是 `0xAA55`。任何一项不符都说明不是可引导的 bzImage。
 
 ### boot_params 零页

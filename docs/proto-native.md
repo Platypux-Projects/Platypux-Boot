@@ -22,6 +22,8 @@ pub fn boot(entry: &Entry) -> !
 
 `entry.kernel` 为空直接 `fatal!`。之后每一步的失败基本都是 fatal，没有回退，唯一的“降级”是 KASLR 关闭。流程按顺序是：
 
+第零步，`require_signature` 先过一遍验签闸门（`Kind::Image`）：`verify=off` 时直接放行，否则把文件读进池内存算哈希、查信任表，不通过就 `fatal!`，一个字节都不会被解析。initrd、DTB 用同样的闸门，模块用 `Kind::Module`（多认一种尾部追加签名）。细节见 `docs/secureboot.md`。
+
 第一步，`elf::load_file_high(path)` 把内核读进来。`load_high` 只接受 ELF64 小端、`e_type == ET_DYN`（PIE）、机器码 62/243，且每个 PT_LOAD 段的 `p_vaddr >> 63 != 0`（必须是高半）。物理地址会被完全忽略：加载器算出 `vmin/vmax`（页对齐，跨度上限 1GiB），一次性 `alloc_pages` 出连续物理页，把每段的 `paddr` 定为 `base + (vaddr - vmin)`，拷 `filesz`，把 `memsz-filesz` 清零。同时从 `PT_DYNAMIC` 里读 `.rela.dyn` 的地址与大小。入口必须落在某个段内，否则失败。任何一步失败都会让这里返回 `None`，`boot` 打 `cannot load high-half ELF kernel` 后停机。
 
 第二步，如果配了 initrd，用 `load_blob` 加载；失败 fatal。`load_blob` 先用 `fs::size` 拿大小，零字节文件直接返回 `(0, 0)`，否则按 `(size+4095)/4096` 分配页并读入，读到的字节数必须等于文件大小，否则返回 `None`。

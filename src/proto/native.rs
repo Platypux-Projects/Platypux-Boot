@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 PlatypuxOS contributors
-use super::{alloc_stack, build_memmap, fill_fb, load_blob, pb_strdup};
+use super::{alloc_stack, build_memmap, fill_fb, load_blob, pb_strdup, require_signature};
 use crate::arch;
 use crate::config::{Entry, PB_KASLR_OFF, PB_KASLR_ON};
 use crate::efi::memory;
 use crate::elf::{self, Image};
 use crate::pb::*;
+use crate::verify;
 use crate::{efi, fatal, gop, kprint};
 use core::mem::size_of;
 
@@ -196,6 +197,7 @@ pub fn boot(entry: &Entry) -> ! {
         fatal!("native entry has no kernel path");
     }
 
+    require_signature(entry.kernel.as_str(), verify::Kind::Image);
     kprint!("Loading kernel: {}\n", entry.kernel.as_str());
     let Some(mut img) = elf::load_file_high(entry.kernel.as_str()) else {
         fatal!(
@@ -218,6 +220,7 @@ pub fn boot(entry: &Entry) -> ! {
     let mut initrd_addr = 0u64;
     let mut initrd_size = 0u64;
     if !entry.initrd.is_empty() {
+        require_signature(entry.initrd.as_str(), verify::Kind::Image);
         kprint!("Loading initrd: {}\n", entry.initrd.as_str());
         match load_blob(entry.initrd.as_str()) {
             Some((a, s)) => {
@@ -240,6 +243,7 @@ pub fn boot(entry: &Entry) -> ! {
         }
         for (i, module) in entry.modules.iter().take(nmod).enumerate() {
             let path = module.as_str();
+            require_signature(path, verify::Kind::Module);
             kprint!("Loading module: {}\n", path);
             let Some((a, s)) = load_blob(path) else {
                 fatal!("cannot load module: {}", path);
@@ -295,6 +299,7 @@ pub fn boot(entry: &Entry) -> ! {
         let dtbs = buf as *mut u64;
         for (i, fdt) in entry.fdt.iter().take(entry.fdt_count).enumerate() {
             let path = fdt.as_str();
+            require_signature(path, verify::Kind::Image);
             kprint!("Loading device tree: {}\n", path);
             let Some((a, _)) = load_blob(path) else {
                 fatal!("cannot load device tree: {}", path);

@@ -1,0 +1,11 @@
+# 私钥和证书不进仓库，只提交 trusted.sha256 里的公钥指纹
+*.key
+*.pem
+*.crt
+*.csr
+*.p12
+*.der
+*.sig
+!trusted.sha256
+*.dbx
+*.esl

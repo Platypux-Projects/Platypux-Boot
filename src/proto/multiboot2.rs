@@ -5,6 +5,8 @@ mod imp {
     use crate::config::{Entry, PB_MAX_MODULES};
     use crate::efi::{self, fs, gop, memory};
     use crate::elf::{Seg, PB_ELF_MAX_SEGS};
+    use crate::proto::require_signature;
+    use crate::verify::Kind;
     use crate::{fatal, kprint};
     use core::mem::size_of;
 
@@ -452,7 +454,8 @@ mod imp {
             count: 0,
         };
 
-        let load_one = |path: &str, m: &mut Modules| {
+        let load_one = |path: &str, kind: Kind, m: &mut Modules| {
+            require_signature(path, kind);
             let Some((addr, size)) = load_blob_below(path) else {
                 fatal!("cannot load module below 4GiB: {}", path);
             };
@@ -466,10 +469,10 @@ mod imp {
             if m.count > PB_MAX_MODULES {
                 break;
             }
-            load_one(path.as_str(), &mut m);
+            load_one(path.as_str(), Kind::Module, &mut m);
         }
         if !entry.initrd.is_empty() && m.count < PB_MAX_MODULES + 1 {
-            load_one(entry.initrd.as_str(), &mut m);
+            load_one(entry.initrd.as_str(), Kind::Image, &mut m);
         }
         m
     }
@@ -506,6 +509,7 @@ mod imp {
             fatal!("multiboot2 entry has no kernel path");
         }
 
+        require_signature(entry.kernel.as_str(), Kind::Image);
         kprint!("Loading multiboot2 kernel: {}\n", entry.kernel.as_str());
 
         let blob = match fs::load_alloc(entry.kernel.as_str()) {

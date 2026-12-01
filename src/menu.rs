@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 PlatypuxOS contributors
-use crate::config::{protocol_name, Config, Entry};
+use crate::config::{protocol_name, Config, Entry, PB_PROTO_CHAINLOAD};
 use crate::efi::console::{self, putc};
 use crate::efi::*;
 use crate::{kprint, st};
@@ -12,6 +12,20 @@ const CMDLINE_MAX: usize = 512;
 
 fn attr(a: u8) {
     console::set_color(a);
+}
+
+/// 一个字符占几格：中文/假名/全角标点是两格，其余一格。
+/// 边框和填充都必须按格算，按字符算会让右竖线跑偏。
+fn cells_of(c: char) -> i32 {
+    if crate::term::is_wide(c) {
+        2
+    } else {
+        1
+    }
+}
+
+fn cells(s: &str) -> i32 {
+    s.chars().map(cells_of).sum()
 }
 
 fn hline(x: i32, y: i32, width: i32) {
@@ -33,20 +47,22 @@ fn draw_line(x: i32, y: i32, width: i32, text: &str, selected: bool) {
     if selected {
         attr(ATTR_SELECT);
     }
-    let mut used = 1;
-    let mut printed = 0i32;
+    // 左竖线 + 一个空格已经占了两格，右边还要留两格给空格和竖线。
     let limit = (width - 2).max(0);
-    let mut chars = text.chars();
-    while printed < limit {
-        let Some(c) = chars.next() else { break };
+    let mut used = 0i32;
+    for c in text.chars() {
+        let n = cells_of(c);
+        if used + n > limit {
+            break;
+        }
         putc(c);
-        printed += 1;
+        used += n;
     }
-    used += printed;
-    while used < width {
+    while used < limit {
         putc(' ');
         used += 1;
     }
+    putc(' '); // 正文和右竖线之间恒定留一格
 
     attr(ATTR_NORMAL);
     putc('|');
@@ -92,16 +108,82 @@ fn format_entry(buf: &mut [u8; 192], index: usize, entry: &Entry) -> usize {
     p
 }
 
-fn draw_menu(cfg: &Config, sel: usize, remaining: i32) {
+/// 倒计时那一行的固定格宽：每写一次都用空格补满，倒计时从 30 变 9 时
+/// 不会在左边留下一个多余的字符。
+const STATUS_CELLS: i32 = 52;
+
+fn format_status(buf: &mut [u8; 96], remaining: i32) -> usize {
+    let mut p = 0usize;
+    let mut push = |p: &mut usize, b: u8| {
+        if *p + 1 < buf.len() {
+            buf[*p] = b;
+            *p += 1;
+        }
+    };
+    let text: &[u8] = if remaining > 0 {
+        b"Autoboot in "
+    } else {
+        b"Autoboot paused. Press Enter to boot"
+    };
+    for b in text {
+        push(&mut p, *b);
+    }
+    if remaining > 0 {
+        let mut digits = [0u8; 8];
+        let mut n = 0usize;
+        let mut v = remaining;
+        loop {
+            digits[n] = b'0' + (v % 10) as u8;
+            n += 1;
+            v /= 10;
+            if v == 0 {
+                break;
+            }
+        }
+        while n > 0 {
+            n -= 1;
+            push(&mut p, digits[n]);
+        }
+        for b in b" seconds. [Any key] to pause" {
+            push(&mut p, *b);
+        }
+    }
+    p
+}
+
+/// 只重画倒计时那一行。菜单每秒 tick 一次，整屏重绘在慢设备上根本画不完，
+/// 于是画面永远停在半帧上——所以单独的这条路径是必要的。
+fn draw_status(x: i32, y: i32, remaining: i32) {
+    attr(ATTR_NORMAL);
+    console::set_cursor(x, y);
+    let mut buf = [0u8; 96];
+    let n = format_status(&mut buf, remaining);
+    let text = core::str::from_utf8(&buf[..n]).unwrap_or("");
+    for c in text.chars() {
+        putc(c);
+    }
+    let mut pad = cells(text);
+    let room = (console::columns() - x - 1).min(STATUS_CELLS);
+    while pad < room {
+        putc(' ');
+        pad += 1;
+    }
+}
+
+/// 画整屏，返回倒计时那行的坐标（之后只重画那一行）。
+fn draw_menu(cfg: &Config, sel: usize, remaining: i32) -> (i32, i32) {
     attr(ATTR_NORMAL);
     console::clear();
 
+    // 边框宽度按**显示格数**算：中文标题一个字占两格，按字节量会宽一大截。
+    // 上限取屏幕宽减 4，再夹一个 52 的舒服值。
     let mut width = 44i32;
     for entry in cfg.entries.iter().take(cfg.entry_count) {
-        let l = entry.title.len() as i32 + 18;
+        let l = cells(entry.title.as_str()) + 18;
         width = width.max(l);
     }
-    width = width.min(52);
+    let room = console::columns() - 4 - 2;
+    width = width.min(52).min(room).max(20);
 
     let x = 2;
     let mut y = 2;
@@ -119,17 +201,13 @@ fn draw_menu(cfg: &Config, sel: usize, remaining: i32) {
     hline(x, y, width);
     y += 1;
 
-    console::set_cursor(x, y + 1);
-    if remaining > 0 {
-        kprint!("Autoboot in {} seconds. [Any key] to pause", remaining);
-    } else {
-        kprint!("Autoboot paused. Press Enter to boot");
-    }
+    draw_status(x, y + 1, remaining);
     console::set_cursor(x, y + 2);
     kprint!("Up/Down: select  Enter: boot  e: edit cmdline");
+    (x, y + 1)
 }
 
-fn poll_key() -> Option<EfiInputKey> {
+pub(crate) fn poll_key() -> Option<EfiInputKey> {
     let st_ref = (unsafe { st().as_ref() })?;
     let con_in = st_ref.con_in;
     if con_in.is_null() {
@@ -147,7 +225,7 @@ fn poll_key() -> Option<EfiInputKey> {
     }
 }
 
-fn stall_10ms() {
+pub(crate) fn stall_10ms() {
     if let Some(bs) = crate::boot_services() {
         unsafe {
             let _ = (bs.stall)(10_000);
@@ -205,7 +283,7 @@ impl EditBuf {
     }
 }
 
-fn edit_entry(entry: &mut Entry) {
+pub(crate) fn edit_entry(entry: &mut Entry) {
     let mut eb = EditBuf::new(entry.cmdline.as_str());
     let mut redraw = true;
 
@@ -291,9 +369,18 @@ fn edit_entry(entry: &mut Entry) {
 }
 
 pub fn menu_select(cfg: &mut Config) -> usize {
+    // 有帧缓冲、有字体、且 ESP 上找得到主题时画图形菜单；否则走下面
+    // 那套纯字符版。三样缺一样都只是"没有漂亮界面"，不影响启动。
+    if crate::gfx::available() && crate::term::has_font() {
+        if let Some(t) = crate::theme::load(cfg.theme.as_str()) {
+            return crate::gfxmenu::menu_select(cfg, t);
+        }
+    }
+
     let mut sel = cfg.default_index;
     let mut remaining = cfg.timeout;
     let mut redraw = true;
+    let mut status_pos = (2, 2);
 
     if cfg.entry_count <= 1 && remaining == 0 {
         return sel;
@@ -301,7 +388,7 @@ pub fn menu_select(cfg: &mut Config) -> usize {
 
     loop {
         if redraw {
-            draw_menu(cfg, sel, remaining);
+            status_pos = draw_menu(cfg, sel, remaining);
             redraw = false;
         }
 
@@ -317,7 +404,10 @@ pub fn menu_select(cfg: &mut Config) -> usize {
                     attr(ATTR_NORMAL);
                     return sel;
                 } else if key.unicode_char == b'e' as u16 || key.unicode_char == b'E' as u16 {
-                    edit_entry(&mut cfg.entries[sel]);
+                    // 链式加载没有内核命令行可改，别让人对着一个空框敲。
+                    if cfg.entries[sel].protocol != PB_PROTO_CHAINLOAD {
+                        edit_entry(&mut cfg.entries[sel]);
+                    }
                 } else if key.unicode_char == 0x1B {
                     sel = cfg.default_index;
                 }
@@ -334,11 +424,11 @@ pub fn menu_select(cfg: &mut Config) -> usize {
 
         if remaining > 0 {
             remaining -= 1;
-            redraw = true;
             if remaining == 0 {
                 attr(ATTR_NORMAL);
                 return sel;
             }
+            draw_status(status_pos.0, status_pos.1, remaining);
         }
     }
 }

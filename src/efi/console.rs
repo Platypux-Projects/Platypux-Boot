@@ -2,8 +2,14 @@
 // Copyright 2026 PlatypuxOS contributors
 use super::*;
 use crate::sync::SyncCell;
+use crate::term;
+
+/// 输出走哪儿：固件的 ConOut，还是我们自己画到帧缓冲上。
+pub const BACKEND_EFI: u8 = 0;
+pub const BACKEND_FB: u8 = 1;
 
 static OUT: SyncCell<*mut EfiSimpleTextOutputProtocol> = SyncCell::new(core::ptr::null_mut());
+static BACKEND: SyncCell<u8> = SyncCell::new(BACKEND_EFI);
 static COLS: SyncCell<i32> = SyncCell::new(80);
 static ROWS: SyncCell<i32> = SyncCell::new(25);
 static ATTR: SyncCell<u8> = SyncCell::new(EFI_LIGHTGRAY);
@@ -15,6 +21,20 @@ const BS: [Char16; 2] = [0x08, 0];
 #[inline]
 fn out() -> *mut EfiSimpleTextOutputProtocol {
     OUT.load()
+}
+
+#[inline]
+fn on_fb() -> bool {
+    BACKEND.load() == BACKEND_FB
+}
+
+/// 切到帧缓冲终端。切换那一刻屏幕上的固件文字就没了（下一帧全部重画）。
+pub fn set_backend(backend: u8) {
+    BACKEND.store(backend);
+}
+
+pub fn backend() -> u8 {
+    BACKEND.load()
 }
 
 unsafe fn out_string(s: *const Char16) {
@@ -56,14 +76,25 @@ pub fn init(st: *mut EfiSystemTable) {
 }
 
 pub fn columns() -> i32 {
+    if on_fb() {
+        return term::columns();
+    }
     COLS.load()
 }
 
 pub fn rows() -> i32 {
+    if on_fb() {
+        return term::rows();
+    }
     ROWS.load()
 }
 
 pub fn clear() {
+    if on_fb() {
+        term::set_attr(ATTR.load());
+        term::clear();
+        return;
+    }
     let o = out();
     if o.is_null() {
         return;
@@ -77,6 +108,10 @@ pub fn clear() {
 
 pub fn set_color(attr: u8) {
     ATTR.store(attr);
+    if on_fb() {
+        term::set_attr(attr);
+        return;
+    }
     let o = out();
     if !o.is_null() {
         unsafe {
@@ -86,6 +121,10 @@ pub fn set_color(attr: u8) {
 }
 
 pub fn set_cursor(x: i32, y: i32) {
+    if on_fb() {
+        term::set_cursor(x, y);
+        return;
+    }
     let o = out();
     if o.is_null() {
         return;
@@ -131,6 +170,10 @@ impl LineBuf {
 }
 
 pub fn puts(s: &str) {
+    if on_fb() {
+        term::puts(s);
+        return;
+    }
     if out().is_null() {
         return;
     }

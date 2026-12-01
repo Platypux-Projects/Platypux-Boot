@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 PlatypuxOS contributors
 pub mod console;
+pub mod display;
 pub mod fs;
 pub mod gop;
+pub mod image;
 pub mod memory;
+pub mod pci;
 pub mod tables;
+pub mod virtio;
+pub mod wc;
 
 use core::ffi::c_void;
 
@@ -16,6 +21,9 @@ pub type EfiStatus = usize;
 pub type EfiPhysicalAddress = u64;
 
 pub const EFI_PAGE_SIZE: u64 = 4096;
+
+/// `LocateHandle`/`LocateHandleBuffer` 的查找方式：按协议找。
+pub const EFI_LOCATE_BY_PROTOCOL: u32 = 2;
 
 pub const EFI_SUCCESS: EfiStatus = 0;
 pub const EFI_LOAD_ERROR: EfiStatus = encode_error(1);
@@ -334,6 +342,13 @@ pub type EfiCopyMem = unsafe extern "efiapi" fn(*mut c_void, *const c_void, usiz
 pub type EfiSetMem = unsafe extern "efiapi" fn(*mut c_void, usize, u8);
 pub type EfiCreateEventEx =
     unsafe extern "efiapi" fn(u32, usize, *mut c_void, *mut Guid, *mut EfiEvent) -> EfiStatus;
+pub type EfiGetVariable = unsafe extern "efiapi" fn(
+    *mut Char16,
+    *mut Guid,
+    *mut u32,
+    *mut usize,
+    *mut c_void,
+) -> EfiStatus;
 
 #[repr(C)]
 pub struct EfiBootServices {
@@ -397,7 +412,7 @@ pub struct EfiRuntimeServices {
     pub set_wakeup_time: *mut c_void,
     pub set_virtual_address_map: *mut c_void,
     pub convert_pointer: *mut c_void,
-    pub get_variable: *mut c_void,
+    pub get_variable: EfiGetVariable,
     pub get_next_variable_name: *mut c_void,
     pub set_variable: *mut c_void,
     pub get_next_high_monotonic_count: *mut c_void,

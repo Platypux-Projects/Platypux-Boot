@@ -11,6 +11,11 @@ RV_TARGET  ?= riscv64imac-unknown-none-elf
 X86_BUILD := build-x86
 RV_BUILD  := build-rv
 
+# 签名密钥目录与工具，见 tools/sign.sh 与 docs/secureboot.md
+KEYS  ?= keys
+SIGN  := tools/sign.sh
+EFIDB := tools/efidb.py
+
 export CARGO_TARGET_DIR := $(CURDIR)/build/cargo
 CARGO_OUT := $(CARGO_TARGET_DIR)
 
@@ -62,7 +67,9 @@ RV_OBJS := \
 	$(RV_BUILD)/obj/start.o \
 	$(RV_BUILD)/obj/ap_trampoline.o
 
-.PHONY: all x86 rv lib bios clean env
+.PHONY: all x86 rv lib bios clean env keys sign sign-install sign-install-dry \
+	sign-install-files db-esl sign-remove sign-remove-dry sign-factory-keys \
+	sign-factory-keys-dry
 
 all: x86 rv
 
@@ -73,6 +80,78 @@ lib: $(X86_LIB) $(RV_LIB)
 
 bios: $(X86_BIOS)
 
+# 生成签名密钥，并把证书指纹写进 $(KEYS)/trusted.sha256（只需做一次）
+keys:
+	KEYS=$(KEYS) $(SIGN) init
+
+# 用 sbsign 给两个 EFI 产物签名，输出 *-signed.EFI，不覆盖未签名的那份
+sign: x86 rv
+	KEYS=$(KEYS) $(SIGN) efi $(X86_EFI) $(X86_BUILD)/BOOTX64-signed.EFI
+	KEYS=$(KEYS) $(SIGN) efi $(RV_EFI) $(RV_BUILD)/BOOTRISCV64-signed.EFI
+
+# 装到本机：签 EFI → 拷进 ESP → enroll 证书 → 清掉旧的 PlatypuxBoot。
+# 要写 ESP 和固件变量，必须 root；以 sudo 跑完之后把构建产物还给调用者，
+# 免得下次普通用户编译时碰到 root 属主的中间文件。
+sign-install:
+	@if [ "$$(id -u)" != 0 ]; then \
+		echo "需要 root 权限写 ESP 和固件变量：sudo make sign-install" >&2; \
+		exit 1; \
+	fi
+	@$(MAKE) --no-print-directory sign
+	KEYS=$(KEYS) $(SIGN) install --boot-entry
+	@if [ -n "$$SUDO_UID" ]; then \
+		chown -R "$$SUDO_UID:$$SUDO_GID" $(X86_BUILD) $(RV_BUILD) $(CARGO_TARGET_DIR) 2>/dev/null || true; \
+	fi
+
+# 只把文件装进 ESP，不碰固件变量：db 走固件设置页"从文件载入"，见 db-esl。
+# 故意不重新签名，直接复用 db-esl 刚签出来的那两份，db 里的哈希才对得上。
+sign-install-files:
+	@if [ "$$(id -u)" != 0 ]; then \
+		echo "需要 root 权限写 ESP：sudo make sign-install-files" >&2; \
+		exit 1; \
+	fi
+	KEYS=$(KEYS) $(SIGN) install --no-enroll
+	@if [ -n "$$SUDO_UID" ]; then \
+		chown -R "$$SUDO_UID:$$SUDO_GID" $(X86_BUILD) $(RV_BUILD) $(CARGO_TARGET_DIR) 2>/dev/null || true; \
+	fi
+
+# 给固件设置页用的 db 文件：厂商证书（dbDefault）打底，再放我们的签名证书
+# 和当前两个 EFI 的 SHA256。固件只认 EFI Signature List，不认 PEM 证书。
+# 证书条目保证重签之后照样能起；哈希条目只是给"只看哈希"的固件兜底，
+# 重新编译/重签之后哈希就变了，得重跑本目标、在设置页重新载入一次。
+db-esl: sign
+	$(EFIDB) esl --base dbDefault --x509 $(KEYS)/db.crt \
+		--sha256 $(X86_BUILD)/BOOTX64-signed.EFI $(RV_BUILD)/BOOTRISCV64-signed.EFI \
+		-o $(KEYS)/db.dbx
+
+# 只看会做什么，不碰磁盘和固件变量。不需要 root。
+sign-install-dry: sign
+	KEYS=$(KEYS) $(SIGN) install --dry-run --boot-entry
+
+# 从本机撤掉：ESP 上的目录退休 → 删指向它的启动项 → 删 db 里的证书。
+# 不碰构建产物，所以不依赖 x86/rv，也不用 chown 回来。
+sign-remove:
+	@if [ "$$(id -u)" != 0 ]; then \
+		echo "需要 root 权限写 ESP 和固件变量：sudo make sign-remove" >&2; \
+		exit 1; \
+	fi
+	KEYS=$(KEYS) $(SIGN) remove
+
+sign-remove-dry:
+	KEYS=$(KEYS) $(SIGN) remove --dry-run
+
+# 把固件自带的出厂 PK/KEK/dbx 装回去，机器才可能离开 SetupMode=1。
+# 只动 PK/KEK/dbx，不碰 db：db 里已经有签发证书了，Secure Boot 一开就能用。
+sign-factory-keys:
+	@if [ "$$(id -u)" != 0 ]; then \
+		echo "需要 root 权限写固件变量：sudo make sign-factory-keys" >&2; \
+		exit 1; \
+	fi
+	$(EFIDB) factory
+
+sign-factory-keys-dry:
+	$(EFIDB) --dry-run factory
+
 env:
 	@echo "rustc   : $$(rustc --version)"
 	@echo "cargo   : $$(cargo --version)"
@@ -82,9 +161,9 @@ env:
 
 RUST_SRCS := \
 	Cargo.toml \
-	Cargo.lock \
 	.cargo/config.toml \
-	$(sort $(shell find src -name '*.rs'))
+	$(sort $(shell find src -name '*.rs')) \
+	$(KEYS)/trusted.sha256
 
 X86_STAMP := $(X86_BUILD)/.rust.stamp
 RV_STAMP  := $(RV_BUILD)/.rust.stamp

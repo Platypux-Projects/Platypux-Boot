@@ -14,6 +14,8 @@ pub fn boot(_entry: &crate::config::Entry) -> !
 
 ## 读内核、校验 ELF
 
+进 `elf_load` 之前先过 `require_signature(path, Kind::Image)`：策略要求验签时，读文件、算 SHA-256、验 PKCS#7，不通过就停机。模块走 `Kind::Module`，所以 `sign-file` 追加过签名的模块可以直接用。`docs/secureboot.md` 有完整规则。
+
 ```rust
 unsafe fn elf_load(data: *const u8, size: u64) -> Option<Mb2Elf>
 ```

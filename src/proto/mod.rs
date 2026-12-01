@@ -1,24 +1,121 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 PlatypuxOS contributors
+pub mod chainload;
 pub mod linux;
 pub mod multiboot2;
 pub mod native;
 
-use crate::config::{self, protocol_name, PB_PROTO_LINUX, PB_PROTO_MULTIBOOT2};
+use crate::config::{self, protocol_name, PB_PROTO_CHAINLOAD, PB_PROTO_LINUX, PB_PROTO_MULTIBOOT2};
 use crate::efi::{
-    console, fs, memory, EfiMemoryDescriptor, EFI_ACPI_MEMORY_NVS, EFI_ACPI_RECLAIM_MEMORY,
-    EFI_BOOT_SERVICES_CODE, EFI_BOOT_SERVICES_DATA, EFI_CONVENTIONAL_MEMORY, EFI_LOADER_CODE,
-    EFI_LOADER_DATA, EFI_UNUSABLE_MEMORY,
+    console, fs, memory, EfiMemoryDescriptor, EfiStatus, EFI_ACPI_MEMORY_NVS,
+    EFI_ACPI_RECLAIM_MEMORY, EFI_BOOT_SERVICES_CODE, EFI_BOOT_SERVICES_DATA,
+    EFI_CONVENTIONAL_MEMORY, EFI_LOADER_CODE, EFI_LOADER_DATA, EFI_UNUSABLE_MEMORY,
 };
 use crate::gop;
 use crate::kprint;
 use crate::pb::*;
 
-pub fn boot_main() {
-    let Some(cfg) = config::load() else {
-        kprint!("No valid /boot/boot.cfg found.\n");
-        return;
+/// 配置里的显示相关项：三份字体、字号、要不要退回固件控制台。
+/// 都在菜单画出来之前生效，菜单本身不用知道这些。
+///
+/// 三种角色的优先级：配置里写了路径就用它，没写就保留 `term::init` 按
+/// `DEFAULT_FONTS` 挑好的那份。某一角色加载失败只影响那个角色的字形，
+/// 中文/emoji 变成豆腐块，西文照常显示——比整屏退回去友好。
+fn apply_display(cfg: &config::Config) {
+    let size = if cfg.font_size > 0 {
+        cfg.font_size
+    } else {
+        crate::term::DEFAULT_PX
     };
+
+    // (角色, 配置里的路径, 配置里的 face, 名字)；顺序无关，各自独立。
+    let want: [(usize, &config::CString<64>, i32, &str); 3] = [
+        (crate::term::ROLE_LATIN, &cfg.font, cfg.font_face, "latin"),
+        (
+            crate::term::ROLE_CJK,
+            &cfg.font_cjk,
+            cfg.font_cjk_face,
+            "cjk",
+        ),
+        (
+            crate::term::ROLE_EMOJI,
+            &cfg.font_emoji,
+            cfg.font_emoji_face,
+            "emoji",
+        ),
+    ];
+    for (role, path, face, label) in want {
+        if path.is_empty() {
+            continue;
+        }
+        if crate::term::load(role, path.as_str(), face.max(0) as usize) {
+            console::set_backend(console::BACKEND_FB);
+        } else {
+            kprint!("term: cannot load {} font {}\n", label, path.as_str());
+        }
+    }
+
+    // 字号必须在字体装好之后改：`load` 按当前 px 重建布局，改完再 resize
+    // 一次让三份字体都落到同一个格子上。
+    if cfg.font_size > 0 && cfg.font_size != crate::term::DEFAULT_PX {
+        let _ = crate::term::resize(size);
+    }
+
+    if cfg.console == config::PB_CONSOLE_EFI {
+        console::set_backend(console::BACKEND_EFI);
+        console::clear();
+    }
+
+    // 最终生效的显示状态一行说完：真机上排障就靠这句。它打印在**切换之后**
+    // 的后端上，串口/屏幕都能看到；`fb=` 报的是帧缓冲的实际缓存属性，
+    // 跟走哪个后端无关——即使退回 ConOut 也想知道 WC 到底设上了没有。
+    let (cols, rows, cw, ch, _, glyphs, face, faces) = crate::term::info();
+    let cjk = crate::term::font_path_of(crate::term::ROLE_CJK);
+    let emoji = crate::term::font_path_of(crate::term::ROLE_EMOJI);
+    kprint!(
+        "Display: {} [{}/{}] {}x{} cells of {}x{} px, {} glyphs, backend={}, fb={}\n",
+        crate::term::font_path(),
+        face,
+        faces.saturating_sub(1),
+        cols,
+        rows,
+        cw,
+        ch,
+        glyphs,
+        if cfg.console == config::PB_CONSOLE_EFI {
+            "conout"
+        } else {
+            "framebuffer"
+        },
+        if crate::efi::wc::enabled() {
+            "wc"
+        } else if crate::gop::fb().host_memory {
+            // virtio-gpu 的"显存"就是普通内存，本来就是 WB，
+            // 既不是 UC 也不该报 WC。
+            "wb"
+        } else {
+            "uc"
+        }
+    );
+    kprint!(
+        "  fallback: cjk={} emoji={}\n",
+        if cjk.is_empty() { "-" } else { cjk },
+        if emoji.is_empty() { "-" } else { emoji }
+    );
+}
+
+/// 返回 `None` 表示压根没有可启动的条目；`Some(status)` 是链式加载
+/// 那个程序自己的退出状态——控制权该还给固件了。
+///
+/// `cfg` 由 `efi_main` 传进来：显示初始化也要用它（`gpu=`），
+/// 所以在第一行字之前就已经读过一次了，没必要再读盘。
+pub fn boot_main(cfg: Option<&'static mut config::Config>) -> Option<EfiStatus> {
+    let Some(cfg) = cfg else {
+        kprint!("No valid /boot/boot.cfg found.\n");
+        return None;
+    };
+
+    apply_display(cfg);
 
     kprint!(
         "Entries: {}, default: {}, timeout: {} s\n",
@@ -26,6 +123,8 @@ pub fn boot_main() {
         cfg.default_index,
         cfg.timeout
     );
+
+    crate::secureboot::init(cfg.verify);
 
     let idx = crate::menu::menu_select(cfg);
     {
@@ -36,13 +135,25 @@ pub fn boot_main() {
             entry.title.as_str(),
             protocol_name(entry.protocol)
         );
-        kprint!("Kernel: {}\n", entry.kernel.as_str());
+        if entry.protocol == PB_PROTO_CHAINLOAD {
+            kprint!("Image: {}\n", entry.kernel.as_str());
+        } else {
+            kprint!("Kernel: {}\n", entry.kernel.as_str());
+        }
 
-        match entry.protocol {
+        Some(match entry.protocol {
             PB_PROTO_MULTIBOOT2 => multiboot2::boot(entry),
             PB_PROTO_LINUX => linux::boot(entry),
+            PB_PROTO_CHAINLOAD => chainload::boot(entry),
             _ => native::boot(entry),
-        }
+        })
+    }
+}
+
+/// 加载前的签名闸门：策略不允许就停在这里，不往下执行任何被签名的字节。
+pub fn require_signature(path: &str, kind: crate::verify::Kind) {
+    if !crate::verify::check_file(path, kind) {
+        crate::fatal!("signature check failed: {}", path);
     }
 }
 
